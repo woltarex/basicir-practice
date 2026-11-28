@@ -41,6 +41,8 @@ const only = (all, chosen) => all.filter((x) => chosen.includes(x)); // keeps th
 const bandsFor = (dir, bands) => only(dir === 'inbound' ? INBOUND_BANDS : Object.keys(BANDS), bands);
 const filtersOf = (settings) => ({ ...DEFAULT_FILTERS, ...settings.filters });
 
+const CDI = ['hsi', 'dicdi', 'vor']; // displays with a course needle and a TO/FROM flag
+
 // settings: { types, display, instruments, filters? } — see store.js defaults().
 export function makeScenario(rng, settings, id, stats = null) {
   const f = filtersOf(settings);
@@ -48,7 +50,7 @@ export function makeScenario(rng, settings, id, stats = null) {
   const key = settings.adaptive && stats ? pickWeighted(rng, eligibleKeys(settings), stats) : null;
   const kind = key ? (key === 'holding' ? 'hold' : 'intercept') : pick(rng, settings.types);
   const bands = key && key !== 'holding' ? [key] : f.bands;
-  // HSI and DI+CDI only show VOR holds, so NDB-only holds stay on the RMI or numbers.
+  // HSI, DI+CDI and VOR only show VOR holds, so NDB-only holds stay on the RMI or numbers.
   const vorOk = kind === 'intercept' || f.navs.includes('VOR');
   const display = pickDisplay(rng, vorOk ? settings : { ...settings, instruments: only(['rmi'], settings.instruments) });
   const flag = pick(rng, ['TO', 'FROM']);
@@ -78,11 +80,11 @@ export function makeScenario(rng, settings, id, stats = null) {
   });
 }
 
-// cdiMode on HSI / DI+CDI: 'deflected' sets the OBS 1–4 whole dots (2° each) off your radial (FROM)
+// cdiMode on HSI / DI+CDI / VOR: 'deflected' sets the OBS 1–4 whole dots (2° each) off your radial (FROM)
 // or QDM (TO), keeping the flag; 'interactive' starts from a random OBS the user turns to centre.
 function withObs(rng, settings, s) {
   const mode = settings.cdiMode ?? 'centered';
-  if (mode === 'centered' || (s.display !== 'hsi' && s.display !== 'dicdi')) return s;
+  if (mode === 'centered' || !CDI.includes(s.display)) return s;
   const { P, qdm } = instrumentState(s);
   s.obs = mode === 'interactive'
     ? int(rng, 0, 359)
@@ -160,6 +162,9 @@ export function solve(s) {
 
 // ---------- question text ----------
 
+// The stand-alone VOR shows no heading, so its questions state it (spec §1).
+const hdgNote = (s) => (s.display === 'vor' ? ` Aircraft HDG is ${fmt(s.hdg)}°.` : '');
+
 export function promptText(s) {
   if (s.kind === 'intercept') {
     const target = s.phrasing === 'q'
@@ -173,7 +178,7 @@ export function promptText(s) {
   }
   const where = s.display === 'numbers' ? ` Your track to the ${s.nav} is ${fmt(s.trk)}°.` : '';
   return `You have to join a ${s.turn === 'std' ? 'STD' : 'Non-STD'} holding over the ${s.nav}, inbound track ${fmt(s.inbound)}°.` +
-    `${where} What is your entry type and initial track? (No wind)`;
+    `${where}${hdgNote(s)} What is your entry type and initial track? (No wind)`;
 }
 
 // ---------- distractors ----------
@@ -290,7 +295,7 @@ export function readingSteps(s) {
   if (s.display === 'rmi') {
     return [`RMI: heading ${fmt(s.hdg)}°, needle head QDM ${fmt(qdm)}°, tail QDR ${fmt(P)}° → you are on R-${fmt(P)}`];
   }
-  const what = s.display === 'hsi' ? 'HSI' : 'CDI';
+  const what = { hsi: 'HSI', dicdi: 'CDI', vor: 'VOR' }[s.display];
   const you = `you are on R-${fmt(P)}, heading ${fmt(s.hdg)}°`;
   if (flag === 'OFF' || Math.abs(deflection) > 10) {
     return [`${what}: ${flag === 'OFF' ? 'OFF flag' : 'needle full scale'} at OBS ${fmt(obs)}° → ` +

@@ -291,3 +291,8 @@ test('readingSteps explain the dot math when the needle is off centre', () => {
   assert.equal(readingSteps({ ...s, obs: 5 })[0], 'HSI: OFF flag at OBS 005° → turn the OBS until the needle centres: FROM 095° or TO 275° → you are on R-095, heading 140°');
   assert.equal(readingSteps(s)[0], 'HSI: course 095° centred with FROM flag → you are on R-095, heading 140°'); // v1 text unchanged
 });
+
+test('readingSteps labels the stand-alone CDI "VOR"', () => {
+  const s = { id: 'r', kind: 'hold', display: 'vor', flag: 'TO', inbound: 294, turn: 'nonstd', trk: 65, nav: 'VOR', hdg: 65 };
+  assert.equal(readingSteps(s)[0], 'VOR: course 065° centred with TO flag → QDM 065°, you are on R-245, heading 065°');
+});

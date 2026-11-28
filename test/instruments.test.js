@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mulberry32, makeScenario, instrumentState } from '../generator.js';
+import { mulberry32, makeScenario, instrumentState, promptText } from '../generator.js';
 import { renderInstrument } from '../instruments/index.js';
 import { hsi } from '../instruments/hsi.js';
-import { dicdi } from '../instruments/dicdi.js';
+import { dicdi, vor } from '../instruments/dicdi.js';
 import { norm } from '../rules.js';
 
 // Read the rotation angle of the element with the given id back out of the SVG.
@@ -120,4 +120,19 @@ test('RMI and DI: fixed 45° reference marks that do not turn with the card', ()
     }
   }
   assert.ok(!hsi({ hdg: 10, obs: 20, flag: 'TO' }).includes('ref45'));
+});
+
+test('VOR: stand-alone CDI equals the CDI half of DI+CDI; deflected like the HSI', () => {
+  const rng = mulberry32(11);
+  for (let i = 0; i < 300; i++) {
+    const s = makeScenario(rng, { types: ['intercept', 'hold'], display: 'instruments', instruments: ['vor'], cdiMode: 'deflected' }, String(i));
+    assert.equal(s.display, 'vor');
+    const st = instrumentState(s);
+    assert.ok(dicdi(st).endsWith(vor(st) + '</div>'));
+    assert.equal(renderInstrument(s), vor(st));
+    assert.equal(norm(-rot(vor(st), 'obs')), st.obs);
+    assert.equal(flagOf(vor(st)), st.flag);
+    assert.ok([2, 4, 6, 8].includes(Math.abs(st.deflection)));
+    if (s.kind === 'hold') assert.match(promptText(s), new RegExp(`Aircraft HDG is ${String(s.hdg).padStart(3, '0')}°\\.`));
+  }
 });

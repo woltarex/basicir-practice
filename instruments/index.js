@@ -1,7 +1,7 @@
 import { instrumentState } from '../generator.js';
 import { rmi } from './rmi.js';
 import { hsi } from './hsi.js';
-import { dicdi } from './dicdi.js';
+import { dicdi, vor } from './dicdi.js';
 import { card, bezel, svg } from './card.js';
 import { overlay } from './overlay.js';
 
@@ -13,8 +13,8 @@ export function renderInstrument(s, result = null, { northUp = false } = {}) {
     return result ? svg(bezel('SOLUTION') + card('card', 0) + overlay(s, result, 0).svg, 'Solution diagram') : '';
   }
   const st = instrumentState(s);
-  const up = s.display === 'dicdi' ? st.obs : st.hdg; // DI+CDI: draw on the VOR card
-  return { rmi, hsi, dicdi }[s.display](st, result ? overlay(s, result, up).svg : '');
+  const up = s.display === 'dicdi' || s.display === 'vor' ? st.obs : st.hdg; // CDI: draw on the VOR card
+  return { rmi, hsi, dicdi, vor }[s.display](st, result ? overlay(s, result, up).svg : '');
 }
 
 export { overlay };
