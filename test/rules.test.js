@@ -246,6 +246,14 @@ test('gradeRadial: ±2° tolerance and each diagnosis (101302, 101322)', () => {
   assert.equal(mirrorRadial({ obs: 90, flag: 'FROM' }, 95), 85);
 });
 
+test('gradeRadial: a pegged needle gets no wrong-side diagnosis', () => {
+  const cdi = { obs: 188, flag: 'TO', deflection: -88 };
+  assert.equal(mirrorRadial(cdi, 100), 276);
+  const got = gradeRadial(100, 276, cdi);
+  assert.equal(got, 'radial off by 176°');
+  assert.notEqual(got, 'deflection read on the wrong side');
+});
+
 test('gradeFlag', () => {
   assert.equal(gradeFlag('TO', 'TO'), null);
   assert.equal(gradeFlag('TO', 'FROM'), 'TO/FROM flag misread');

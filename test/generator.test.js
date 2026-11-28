@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mulberry32, makeScenario, buildQuestion, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
+import { mulberry32, makeScenario, buildQuestion, gradeParts, partsOf, promptText, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
 import { sdiff, interceptBand, holding, cdiReading } from '../rules.js';
 import { defaults } from '../store.js';
 
@@ -329,4 +329,63 @@ test('radial asked: P on a 5° grid, deflection reproduced, band / sector as dra
 test('no extras: scenarios carry no asks field (v2 scenarios unchanged)', () => {
   const rng = mulberry32(62);
   for (let i = 0; i < 500; i++) assert.equal(makeScenario(rng, READ, String(i)).asks, undefined);
+});
+
+const ref302 = { id: 'r302', kind: 'intercept', display: 'hsi', flag: 'TO', obs: 280, radial: 142, dir: 'outbound', pos: 108, phrasing: 'radial', dist: 5, hdg: 270, gs: 120, asks: ['radial'] };
+const ref322 = { id: 'r322', kind: 'intercept', display: 'hsi', flag: 'TO', obs: 340, radial: 105, dir: 'inbound', pos: 156, phrasing: 'radial', dist: 5, hdg: 330, gs: 120, asks: ['radial', 'flag'] };
+// Every distractor text → label seen over many option shuffles (only 4 make it into one question).
+const allLeads = (s) => {
+  const got = new Map();
+  for (let seed = 1; seed < 60; seed++) for (const o of buildQuestion(s, mulberry32(seed)).options) if (o.mistake) got.set(o.text, o.mistake);
+  return got;
+};
+
+test('101302 golden: R-108, 90/45 232 / 187; R-092 is the wrong-side misread', () => {
+  const q = buildQuestion(ref302, mulberry32(1));
+  assert.equal(q.options[q.correctIndex].text, 'Actual radial: 108°, 90°/45°, initial track 232°, interception track 187°');
+  const got = allLeads(ref302);
+  assert.equal(got.get('Actual radial: 092°, 90°/45°, initial track 232°, interception track 187°'), 'deflection read on the wrong side');
+  assert.equal(got.get('Actual radial: 288°, Track to station (108°), then over-station interception track 153°'), 'reciprocal radial (TO/FROM read backwards)');
+});
+
+test('101322 golden: R-156 TO, 90/45 015 / 330; R-164, R-336 and the flag misread offered', () => {
+  const q = buildQuestion(ref322, mulberry32(1));
+  assert.deepEqual(q.parts, ['radial', 'flag', 'intercept']);
+  assert.equal(q.options[q.correctIndex].text, 'Actual radial: 156°, flag: TO, 90°/45°, initial track 015°, interception track 330°');
+  assert.match(q.prompt, /What is the actual radial, TO\/FROM flag, type of interception, initial track and interception track\? \(No wind\)$/);
+  const got = allLeads(ref322);
+  assert.equal(got.get('Actual radial: 164°, flag: TO, 90°/45°, initial track 015°, interception track 330°'), 'deflection read on the wrong side');
+  assert.equal(got.get('Actual radial: 336°, flag: FROM, 90°/45°, initial track 015°, interception track 330°'), 'reciprocal radial (TO/FROM read backwards)');
+  assert.equal(got.get('Actual radial: 156°, flag: FROM, 90°/45°, initial track 015°, interception track 330°'), 'TO/FROM flag misread');
+  const ok = gradeParts(q, { radial: 157, flag: 'TO', intercept: { type: '90/45', initial: 15, intercept: 330 } });
+  assert.equal(ok.correct, true);
+  const bad = gradeParts(q, { radial: 164, flag: 'TO', intercept: { type: '90/45', initial: 15, intercept: 330 } });
+  assert.deepEqual([bad.correct, bad.mistake, bad.parts.map((p) => p.correct)], [false, 'deflection read on the wrong side', [false, true, true]]);
+});
+
+test('v2 prompts and option texts are unchanged without extras', () => {
+  const ic = { id: 't', kind: 'intercept', display: 'numbers', flag: 'TO', radial: 350, dir: 'inbound', pos: 35, phrasing: 'radial', dist: 8, hdg: 0, gs: 100 };
+  assert.equal(promptText(ic), 'You are on radial 035°, 8.0 NM from the station, HDG 000°, GS 100 kt. You have to intercept radial 350° flying inbound. What is the type of interception, initial track and interception track? (No wind)');
+  const hd = { id: 't', kind: 'hold', display: 'numbers', flag: 'TO', inbound: 100, turn: 'std', trk: 200, nav: 'VOR', hdg: 200 };
+  assert.equal(promptText(hd), 'You have to join a STD holding over the VOR, inbound track 100°. Your track to the VOR is 200°. What is your entry type and initial track? (No wind)');
+  assert.deepEqual(partsOf(ic), ['intercept']);
+  const q = buildQuestion(ic, mulberry32(1));
+  assert.equal(q.options[q.correctIndex].text, '90°/45°, initial track 260°, interception track 215°');
+});
+
+// Each phase widens V3_SWEEP to include its own types and extras.
+const V3_SWEEP = { types: ['intercept', 'hold', 'radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag'] };
+test('every v3 question: one correct, 4–5 distinct options, JSON round-trip, exact answer has no NaN', () => {
+  for (const cdiMode of ['centered', 'deflected', 'interactive']) {
+    const rng = mulberry32(70);
+    for (let i = 0; i < 4000; i++) {
+      const q = buildQuestion(makeScenario(rng, { ...V3_SWEEP, cdiMode }, String(i)), rng);
+      const texts = q.options.map((o) => o.text);
+      assert.equal(new Set(texts).size, texts.length, texts.join(' | '));
+      assert.ok(q.options.length >= 4 && q.options.length <= 5, `${q.scenario.kind} ${q.options.length}`);
+      assert.equal(q.options.filter((o) => o.mistake === null).length, 1);
+      assert.ok(!/NaN|undefined/.test(texts.join(' ')), texts.join(' | '));
+      assert.deepEqual(buildQuestion(JSON.parse(JSON.stringify(q.scenario)), mulberry32(3)), buildQuestion(q.scenario, mulberry32(3)));
+    }
+  }
 });

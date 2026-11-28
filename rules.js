@@ -244,7 +244,7 @@ export function gradeRadial(P, got, cdi) {
   const g = norm(got);
   if (near(g, P)) return null;
   if (near(g, P + 180)) return cdi ? READ_MISTAKES.reciprocal : READ_MISTAKES.headTail;
-  if (cdi && cdi.deflection && near(g, mirrorRadial(cdi, P))) return READ_MISTAKES.wrongSide;
+  if (cdi && cdi.deflection && Math.abs(cdi.deflection) <= 10 && near(g, mirrorRadial(cdi, P))) return READ_MISTAKES.wrongSide;
   return `radial off by ${Math.abs(sdiff(P, g))}°`;
 }
 

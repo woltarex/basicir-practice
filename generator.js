@@ -2,6 +2,7 @@
 import {
   norm, sdiff, fmt, interception, interceptText, holding, holdText,
   ENTRIES, EITHER_PAIRS, entryInitial, cdiReading,
+  mirrorRadial, READ_MISTAKES, gradeRadial, gradeFlag, gradeFreeInput,
 } from './rules.js';
 import { defaults } from './store.js';
 
@@ -220,23 +221,37 @@ export function solve(s) {
 // The stand-alone VOR shows no heading, so its questions state it (spec §1).
 const hdgNote = (s) => (s.display === 'vor' ? ` Aircraft HDG is ${fmt(s.hdg)}°.` : '');
 
+const ASK_TEXT = { radial: 'actual radial', flag: 'TO/FROM flag' };
+const list = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+// "What is …" over the reading parts asked, then the task's own items. lead: the v2 article.
+function question(s, lead, task) {
+  const read = (s.asks ?? []).filter((p) => p in ASK_TEXT).map((p) => ASK_TEXT[p]);
+  return `What is ${read.length ? 'the' : lead} ${list([...read, ...task])}`;
+}
+
+function interceptAsk(s) {
+  const target = s.phrasing === 'q'
+    ? (s.dir === 'inbound' ? `QDM ${fmt(s.radial + 180)}°` : `QDR ${fmt(s.radial)}°`)
+    : `radial ${fmt(s.radial)}° flying ${s.dir}`;
+  const where = s.display === 'numbers'
+    ? (s.phrasing === 'q' ? `Your QDM is ${fmt(s.pos + 180)}°, ` : `You are on radial ${fmt(s.pos)}°, `)
+    : 'You are at the position shown, ';
+  return `${where}${s.dist.toFixed(1)} NM from the station, HDG ${fmt(s.hdg)}°, GS ${s.gs} kt. ` +
+    `You have to intercept ${target}. ${question(s, 'the', ['type of interception', 'initial track', 'interception track'])}?`;
+}
+
 export function promptText(s) {
-  if (s.kind === 'intercept') {
-    const target = s.phrasing === 'q'
-      ? (s.dir === 'inbound' ? `QDM ${fmt(s.radial + 180)}°` : `QDR ${fmt(s.radial)}°`)
-      : `radial ${fmt(s.radial)}° flying ${s.dir}`;
-    const where = s.display === 'numbers'
-      ? (s.phrasing === 'q' ? `Your QDM is ${fmt(s.pos + 180)}°, ` : `You are on radial ${fmt(s.pos)}°, `)
-      : 'You are at the position shown, ';
-    return `${where}${s.dist.toFixed(1)} NM from the station, HDG ${fmt(s.hdg)}°, GS ${s.gs} kt. ` +
-      `You have to intercept ${target}. What is the type of interception, initial track and interception track? (No wind)`;
-  }
+  if (s.kind === 'intercept') return `${interceptAsk(s)} (No wind)`;
+  if (s.kind === 'radial') return `${hdgNote(s).trim()} ${question(s, 'the', [])}?`.trim();
+  const turnWord = (t) => (t === 'std' ? 'STD' : 'Non-STD');
   const where = s.display === 'numbers' ? ` Your track to the ${s.nav} is ${fmt(s.trk)}°.` : '';
-  return `You have to join a ${s.turn === 'std' ? 'STD' : 'Non-STD'} holding over the ${s.nav}, inbound track ${fmt(s.inbound)}°.` +
-    `${where}${hdgNote(s)} What is your entry type and initial track? (No wind)`;
+  return `You have to join a ${turnWord(s.turn)} holding over the ${s.nav}, inbound track ${fmt(s.inbound)}°.` +
+    `${where}${hdgNote(s)} ${question(s, 'your', ['entry type', 'initial track'])}? (No wind)`;
 }
 
 // ---------- distractors ----------
+
+const READ_BACK = 'TO/FROM (needle head/tail) read backwards';
 
 function interceptPool(s, correct) {
   const P = s.pos;
@@ -271,7 +286,7 @@ function interceptPool(s, correct) {
   if (s.display !== 'numbers') {
     const flipped = { ...s, pos: norm(P + 180) };
     try {
-      add(interceptText(solve(flipped)), 'TO/FROM (needle head/tail) read backwards');
+      add(interceptText(interception(flipped)), READ_BACK);
     } catch { /* flipped position is out of scope for inbound; skip */ }
   }
   return pool;
@@ -298,38 +313,133 @@ function holdPool(s, correct) {
     }
   }
   if (s.display !== 'numbers') {
-    add(holdText(holding({ inbound: s.inbound, turn: s.turn, trk: norm(s.trk + 180) })), 'TO/FROM (needle head/tail) read backwards');
+    add(holdText(holding({ inbound: s.inbound, turn: s.turn, trk: norm(s.trk + 180) })), READ_BACK);
   }
   for (const pair of EITHER_PAIRS) add(holdText({ either: pair }), correct.either ? 'wrong boundary' : 'not near a sector boundary (±5°)');
+  return pool;
+}
+
+const TASK_PARTS = { intercept: ['intercept'], hold: ['hold'], radial: [] };
+
+// Answer parts in the order the exam asks them: readings and time to go, the task(s), turn after one minute.
+export function partsOf(s) {
+  const a = s.asks ?? [];
+  return [...a.filter((p) => p !== 'turn'), ...TASK_PARTS[s.kind], ...a.filter((p) => p === 'turn')];
+}
+
+const flipFlag = (f) => (f === 'TO' ? 'FROM' : 'TO');
+
+// Correct values of the non-task parts.
+function truth(s) {
+  const st = instrumentState(s);
+  return { radial: st.P, flag: st.flag };
+}
+
+function taskText(r) {
+  if (r.kind === 'intercept') return interceptText(r);
+  if (r.kind === 'hold') return holdText(r);
+  return ''; // radial drill: no task
+}
+
+// One option label, part by part. v2 questions: just the task text.
+function answerText(s, a) {
+  return partsOf(s).map((p) => {
+    if (p === 'radial') return s.kind === 'radial' ? `R${fmt(a.radial)}°` : `Actual radial: ${fmt(a.radial)}°`;
+    if (p === 'flag') return `flag: ${a.flag}`;
+    return a.task;
+  }).join(', ');
+}
+
+// Wrong readings of the instrument: { P, flip (the flag is misread with it), mistake }.
+function misreads(s) {
+  const st = instrumentState(s);
+  if (s.display === 'rmi') return [{ P: norm(st.P + 180), flip: false, mistake: READ_MISTAKES.headTail }];
+  const out = [{ P: norm(st.P + 180), flip: true, mistake: READ_MISTAKES.reciprocal }];
+  if (st.deflection && st.flag !== 'OFF' && Math.abs(st.deflection) <= 10) {
+    out.push({ P: mirrorRadial(st, st.P), flip: false, mistake: READ_MISTAKES.wrongSide });
+  }
+  return out;
+}
+
+// The scenario as solved by someone who read radial P.
+const atRadial = (s, P) => (s.kind === 'hold' ? { ...s, trk: norm(P + 180), hdg: norm(P + 180) } : { ...s, pos: P });
+
+// Every distractor as { text, mistake, part }; part = an error in a reading / arrival part (offered first).
+function answerPool(s, r, t) {
+  const parts = partsOf(s);
+  const base = { ...t, task: taskText(r) };
+  const pool = [];
+  const add = (over, mistake, part = false) => pool.push({ text: answerText(s, { ...base, ...over }), mistake, part });
+  const taskPool = { intercept: interceptPool, hold: holdPool }[s.kind];
+  for (const o of taskPool ? taskPool(s, r) : []) {
+    if (parts.includes('radial') && o.mistake === READ_BACK) continue; // replaced by the consistent misreads below
+    add({ task: o.text }, o.mistake);
+  }
+  if (parts.includes('radial')) {
+    for (const m of misreads(s)) {
+      const flag = m.flip ? flipFlag(t.flag) : t.flag;
+      add({ radial: m.P, flag }, m.mistake, true); // misread, tracks still right (as the exam offers)
+      if (s.kind === 'radial') continue;
+      try {
+        const r2 = solve(atRadial(s, m.P));
+        add({ radial: m.P, flag, task: taskText(r2) }, m.mistake, true); // misread solved consistently
+      } catch { /* the misread position is out of scope (inbound Δ > 70°) */ }
+    }
+  }
+  if (parts.includes('flag')) add({ flag: flipFlag(t.flag) }, READ_MISTAKES.flag, true);
   return pool;
 }
 
 // Build a multiple-choice question from a scenario. Options are shuffled by `rng`.
 export function buildQuestion(s, rng) {
   const result = solve(s);
-  const correctText = result.kind === 'intercept' ? interceptText(result) : holdText(result);
-  const pool = result.kind === 'intercept' ? interceptPool(s, result) : holdPool(s, result);
+  const t = truth(s, result);
+  const correctText = answerText(s, { ...t, task: taskText(result) });
   const seen = new Set([correctText]);
   const distinct = [];
-  for (const o of pool) {
+  for (const o of answerPool(s, result, t)) {
     if (seen.has(o.text)) continue;
     seen.add(o.text);
     distinct.push(o);
   }
-  // Single-mistake options first (most instructive), then the rest, randomised within each group.
-  const single = shuffle(rng, distinct.filter((o) => !o.mistake.includes(',')));
+  // Up to two reading / arrival errors first (the point of an exam-style question), then single-mistake
+  // options (most instructive), then the rest, randomised within each group. Without reading parts
+  // `lead` is empty and the shuffles consume the RNG exactly as v2 did.
+  const lead = shuffle(rng, distinct.filter((o) => o.part && !o.mistake.includes(',')));
+  const single = shuffle(rng, distinct.filter((o) => !o.part && !o.mistake.includes(',')));
   const multi = shuffle(rng, distinct.filter((o) => o.mistake.includes(',')));
-  const distractors = [...single, ...multi].slice(0, 4);
-  const options = shuffle(rng, [{ text: correctText, mistake: null }, ...distractors]);
+  const distractors = [...lead.slice(0, 2), ...single, ...lead.slice(2), ...multi].slice(0, 4);
+  const options = shuffle(rng, [{ text: correctText, mistake: null }, ...distractors.map(({ text, mistake }) => ({ text, mistake }))]);
   return {
     scenario: s,
     prompt: promptText(s),
     options,
     correctIndex: options.findIndex((o) => o.mistake === null),
     steps: [...readingSteps(s), ...result.steps],
-    statKey: result.kind === 'intercept' ? result.type : 'holding',
+    statKey: s.kind === 'intercept' ? result.type : s.kind === 'hold' ? 'holding' : s.kind,
     result,
+    parts: partsOf(s),
   };
+}
+
+// Typed answers, one value per part: { radial, flag, intercept: { type, initial, intercept },
+// hold: { entry, eitherPair, initial } }. correct = every part right; mistake = the first failing part's label.
+export function gradeParts(q, input) {
+  const s = q.scenario;
+  const r = q.result;
+  const t = truth(s, r);
+  const grade = {
+    radial: () => gradeRadial(t.radial, input.radial, s.display === 'rmi' ? null : instrumentState(s)),
+    flag: () => gradeFlag(t.flag, input.flag),
+    intercept: () => gradeFreeInput(r, input.intercept).mistake,
+    hold: () => gradeFreeInput(r, input.hold).mistake,
+  };
+  const parts = q.parts.map((part) => {
+    const mistake = grade[part]();
+    return { part, correct: mistake === null, mistake };
+  });
+  const bad = parts.find((p) => !p.correct);
+  return { correct: !bad, mistake: bad ? bad.mistake : null, parts };
 }
 
 // What the instruments show for a scenario. P = your radial.
