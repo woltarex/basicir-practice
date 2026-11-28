@@ -112,6 +112,7 @@
     <fieldset><legend>Exercise</legend>
       <label><input type="checkbox" name="types" value="intercept"> Interception</label>
       <label><input type="checkbox" name="types" value="hold"> Holding</label>
+      <label><input type="checkbox" name="types" value="radial"> Radial reading</label>
     </fieldset>
     <fieldset><legend>Display</legend>
       <label><input type="radio" name="display" value="numbers"> Numbers</label>
@@ -123,6 +124,10 @@
       <label><input type="checkbox" name="instruments" value="hsi"> HSI</label>
       <label><input type="checkbox" name="instruments" value="dicdi"> DI + CDI</label>
       <label><input type="checkbox" name="instruments" value="vor"> VOR (CDI only)</label>
+    </fieldset>
+    <fieldset id="extrasSet"><legend>Exam-style extras</legend>
+      <label><input type="checkbox" name="extras" value="radial"> Ask actual radial</label>
+      <label><input type="checkbox" name="extras" value="flag"> Ask TO/FROM flag</label>
     </fieldset>
     <fieldset id="cdiSet"><legend>HSI / CDI needle</legend>
       <label><input type="radio" name="cdiMode" value="centered"> Centred</label>

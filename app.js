@@ -6,7 +6,7 @@ import { load, save, record, recordSession, clearMistakes, resetStats, historyAv
 
 const $ = (id) => document.getElementById(id);
 const form = $('setup');
-const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding' };
+const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding', radial: 'Radial reading' };
 
 function applyTheme() {
   const t = data.settings.theme;
@@ -29,6 +29,7 @@ function fillSetup() {
   const s = data.settings;
   form.querySelectorAll('[name=types]').forEach((el) => (el.checked = s.types.includes(el.value)));
   form.querySelectorAll('[name=instruments]').forEach((el) => (el.checked = s.instruments.includes(el.value)));
+  form.querySelectorAll('[name=extras]').forEach((el) => (el.checked = s.extras.includes(el.value)));
   form.querySelectorAll('[name=display]').forEach((el) => (el.checked = el.value === s.display));
   form.querySelectorAll('[name=cdiMode]').forEach((el) => (el.checked = el.value === s.cdiMode));
   form.querySelectorAll('[name=answerMode]').forEach((el) => (el.checked = el.value === s.answerMode));
@@ -55,6 +56,7 @@ function readSetup() {
     ...data.settings,
     types: checked('types'),
     instruments: checked('instruments'),
+    extras: checked('extras'),
     display: checked('display')[0] ?? 'numbers',
     cdiMode: checked('cdiMode')[0] ?? 'centered',
     answerMode: checked('answerMode')[0] ?? 'mc',
