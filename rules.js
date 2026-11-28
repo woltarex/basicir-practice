@@ -236,15 +236,22 @@ export const READ_MISTAKES = {
   wrongSide: 'deflection read on the wrong side',
   headTail: 'needle head read instead of tail (QDM ↔ QDR)',
   flag: 'TO/FROM flag misread',
+  heading: 'heading read as the radial',
 };
 
+// A needle the exam reads in whole dots (2° each, at most 5 dots). Then the mirror is >= 4° from P,
+// outside the ±2° tolerance; at 1° it would grade as correct.
+export const readableNeedle = (cdi) => !!cdi && cdi.flag !== 'OFF' && Math.abs(cdi.deflection) >= 2 && Math.abs(cdi.deflection) <= 10;
+
 // P: the true radial. got: typed number (NaN = empty). cdi: { obs, flag, deflection } on HSI / CDI / VOR, null on the RMI.
-export function gradeRadial(P, got, cdi) {
+export function gradeRadial(P, got, cdi, hdg = null) {
   if (!Number.isFinite(got)) return 'missing radial';
   const g = norm(got);
   if (near(g, P)) return null;
   if (near(g, P + 180)) return cdi ? READ_MISTAKES.reciprocal : READ_MISTAKES.headTail;
-  if (cdi && cdi.deflection && Math.abs(cdi.deflection) <= 10 && near(g, mirrorRadial(cdi, P))) return READ_MISTAKES.wrongSide;
+  if (readableNeedle(cdi) && near(g, mirrorRadial(cdi, P))) return READ_MISTAKES.wrongSide;
+  if (readableNeedle(cdi) && near(g, mirrorRadial(cdi, P) + 180)) return `${READ_MISTAKES.reciprocal}, ${READ_MISTAKES.wrongSide}`;
+  if (hdg !== null && near(g, hdg)) return READ_MISTAKES.heading;
   return `radial off by ${Math.abs(sdiff(P, g))}°`;
 }
 

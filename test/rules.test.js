@@ -259,3 +259,13 @@ test('gradeFlag', () => {
   assert.equal(gradeFlag('TO', 'FROM'), 'TO/FROM flag misread');
   assert.equal(gradeFlag('TO', null), 'missing flag');
 });
+
+test('gradeRadial: a 1° needle has no wrong-side diagnosis; mirror-reciprocal and heading labels', () => {
+  const one = { obs: 99, flag: 'FROM', deflection: 1 }; // P 100, mirror 98 is inside ±2°
+  assert.equal(gradeRadial(100, 98, one), null);
+  const cdi = { obs: 340, flag: 'TO', deflection: -4 }; // R-156, mirror 164
+  assert.equal(gradeRadial(156, 344, cdi), 'reciprocal radial (TO/FROM read backwards), deflection read on the wrong side');
+  assert.equal(gradeRadial(156, 330, cdi, 330), 'heading read as the radial');
+  assert.equal(gradeRadial(156, 330, cdi), 'radial off by 174°');
+  assert.equal(gradeRadial(156, 164, cdi, 164), 'deflection read on the wrong side'); // another diagnosis wins
+});

@@ -2,7 +2,7 @@
 import {
   norm, sdiff, fmt, interception, interceptText, holding, holdText,
   ENTRIES, EITHER_PAIRS, entryInitial, cdiReading,
-  mirrorRadial, READ_MISTAKES, gradeRadial, gradeFlag, gradeFreeInput,
+  mirrorRadial, READ_MISTAKES, readableNeedle, gradeRadial, gradeFlag, gradeFreeInput,
 } from './rules.js';
 import { defaults } from './store.js';
 
@@ -330,6 +330,7 @@ export function partsOf(s) {
   return [...a.filter((p) => p !== 'turn'), ...TASK_PARTS[s.kind], ...a.filter((p) => p === 'turn')];
 }
 
+const HDG_DISPLAYS = ['hsi', 'rmi']; // the heading is on the card, so "heading read as the radial" is a real slip
 const flipFlag = (f) => (f === 'TO' ? 'FROM' : 'TO');
 
 // Correct values of the non-task parts.
@@ -358,7 +359,7 @@ function misreads(s) {
   const st = instrumentState(s);
   if (s.display === 'rmi') return [{ P: norm(st.P + 180), flip: false, mistake: READ_MISTAKES.headTail }];
   const out = [{ P: norm(st.P + 180), flip: true, mistake: READ_MISTAKES.reciprocal }];
-  if (st.deflection && st.flag !== 'OFF' && Math.abs(st.deflection) <= 10) {
+  if (readableNeedle(st)) {
     out.push({ P: mirrorRadial(st, st.P), flip: false, mistake: READ_MISTAKES.wrongSide });
   }
   return out;
@@ -376,7 +377,7 @@ function answerPool(s, r, t) {
   const taskPool = { intercept: interceptPool, hold: holdPool }[s.kind];
   for (const o of taskPool ? taskPool(s, r) : []) {
     if (parts.includes('radial') && o.mistake === READ_BACK) continue; // replaced by the consistent misreads below
-    add({ task: o.text }, o.mistake);
+    add({ task: o.text, ...(parts.includes('flag') && o.mistake === READ_BACK && { flag: flipFlag(t.flag) }) }, o.mistake);
   }
   if (parts.includes('radial')) {
     for (const m of misreads(s)) {
@@ -392,11 +393,13 @@ function answerPool(s, r, t) {
   if (parts.includes('flag')) add({ flag: flipFlag(t.flag) }, READ_MISTAKES.flag, true);
   if (s.kind === 'radial') {
     const st = instrumentState(s);
-    if (s.display !== 'rmi' && st.deflection && Math.abs(st.deflection) <= 10) {
+    if (s.display !== 'rmi' && readableNeedle(st)) {
       add({ radial: norm(mirrorRadial(st, st.P) + 180), flag: flipFlag(t.flag) }, `${READ_MISTAKES.reciprocal}, ${READ_MISTAKES.wrongSide}`);
     }
     const far = (x) => Math.abs(sdiff(x, t.radial)) > 5 && Math.abs(sdiff(x, t.radial + 180)) > 5;
-    if ((s.display === 'hsi' || s.display === 'rmi') && far(s.hdg)) add({ radial: s.hdg }, 'heading read as the radial');
+    if (HDG_DISPLAYS.includes(s.display) && far(s.hdg) && gradeRadial(t.radial, s.hdg, s.display === 'rmi' ? null : st, s.hdg) === READ_MISTAKES.heading) {
+      add({ radial: s.hdg }, READ_MISTAKES.heading);
+    }
   }
   return pool;
 }
@@ -422,7 +425,10 @@ export function buildQuestion(s, rng) {
   const distractors = [...lead.slice(0, 2), ...single, ...lead.slice(2), ...multi].slice(0, 4);
   if (s.kind === 'radial') { // ±10° / ±20° (a wrong card label) when the misreads give fewer than four
     for (const dx of [10, -10, 20, -20]) {
-      const text = answerText(s, { ...t, radial: norm(t.radial + dx) });
+      const cand = norm(t.radial + dx);
+      const cdi = s.display === 'rmi' ? null : instrumentState(s);
+      if (gradeRadial(t.radial, cand, cdi, HDG_DISPLAYS.includes(s.display) ? s.hdg : null) !== `radial off by ${Math.abs(dx)}°`) continue; // the typed grader would name another error
+      const text = answerText(s, { ...t, radial: cand });
       if (distractors.length < 4 && !seen.has(text)) { seen.add(text); distractors.push({ text, mistake: `radial off by ${Math.abs(dx)}°` }); }
     }
   }
@@ -446,7 +452,7 @@ export function gradeParts(q, input) {
   const r = q.result;
   const t = truth(s, r);
   const grade = {
-    radial: () => gradeRadial(t.radial, input.radial, s.display === 'rmi' ? null : instrumentState(s)),
+    radial: () => gradeRadial(t.radial, input.radial, s.display === 'rmi' ? null : instrumentState(s), HDG_DISPLAYS.includes(s.display) ? s.hdg : null),
     flag: () => gradeFlag(t.flag, input.flag),
     intercept: () => gradeFreeInput(r, input.intercept).mistake,
     hold: () => gradeFreeInput(r, input.hold).mistake,

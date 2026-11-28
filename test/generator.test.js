@@ -419,3 +419,47 @@ test('radial: setupError and eligible keys', () => {
   assert.deepEqual(eligibleKeys({ types: ['radial'], display: 'numbers', instruments: ['rmi'] }), []);
   assert.deepEqual(eligibleKeys({ types: ['radial'], display: 'mixed', instruments: ['rmi'] }), ['radial']);
 });
+
+test('reading distractors never grade correct, and radial-drill labels match gradeRadial', () => {
+  const cdiModes = ['centered', 'deflected', 'interactive'];
+  const extrasSets = [['radial', 'flag'], ['radial'], ['flag']];
+  const rng = mulberry32(31);
+  let n = 0;
+  for (const cdiMode of cdiModes) for (const asks of extrasSets) for (let i = 0; i < 1000; i++) {
+    const st = { types: ['intercept', 'hold', 'radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], cdiMode, extras: asks };
+    const s = makeScenario(rng, st, String(i));
+    const q = buildQuestion(s, rng);
+    const t = instrumentState(s);
+    const correct = q.options[q.correctIndex].text;
+    const readAnswer = (text) => {
+      const radial = text.match(/(?:R|Actual radial: )(\d{3})°/);
+      const flag = text.match(/flag: (TO|FROM)/);
+      return { radial: radial ? Number(radial[1]) : undefined, flag: flag ? flag[1] : undefined };
+    };
+    for (const o of q.options) {
+      if (o.mistake === null) continue;
+      const got = readAnswer(o.text);
+      const stripped = (x) => x.replace(/(?:R\d{3}°|Actual radial: \d{3}°)/, '').replace(/flag: (TO|FROM)/, '');
+      if (stripped(o.text) !== stripped(correct)) continue; // task differs: not a pure reading distractor
+      n++;
+      const input = { radial: got.radial ?? t.P, flag: got.flag ?? t.flag };
+      const g = gradeParts({ ...q, parts: q.parts.filter((p) => p === 'radial' || p === 'flag') }, input);
+      assert.equal(g.correct, false, `${JSON.stringify(s)} ${o.text} (${o.mistake}) grades correct`);
+      if (s.kind === 'radial') assert.equal(g.mistake, o.mistake, `${JSON.stringify(s)} ${o.text}`);
+    }
+  }
+  assert.ok(n > 1000);
+});
+
+test('reading distractor regressions: 1° needle, padding next to the mirror, READ_BACK with only the flag asked', () => {
+  const a = { id: 'x', kind: 'radial', display: 'hsi', flag: 'FROM', pos: 100, hdg: 121, asks: ['radial'], obs: 99 };
+  const qa = buildQuestion(a, mulberry32(1));
+  assert.ok(!qa.options.some((o) => o.mistake === 'deflection read on the wrong side'));
+  const b = { id: 'x', kind: 'radial', display: 'vor', flag: 'FROM', pos: 151, hdg: 36, asks: ['radial'], obs: 155 };
+  const qb = buildQuestion(b, mulberry32(1));
+  for (const o of qb.options.filter((o) => o.mistake)) assert.equal(gradeParts(qb, { radial: Number(o.text.slice(1, 4)) }).mistake, o.mistake);
+  const s = makeScenario(mulberry32(5), { types: ['intercept'], display: 'instruments', instruments: ['hsi'], cdiMode: 'centered', extras: ['flag'] }, 'x');
+  const q = buildQuestion(s, mulberry32(6));
+  const flag = q.options[q.correctIndex].text.match(/flag: (TO|FROM)/)[1];
+  for (const o of q.options.filter((o) => o.mistake && o.mistake.startsWith('TO/FROM (needle'))) assert.ok(!o.text.includes(`flag: ${flag}`));
+});
