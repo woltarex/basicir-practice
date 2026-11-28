@@ -136,3 +136,14 @@ test('VOR: stand-alone CDI equals the CDI half of DI+CDI; deflected like the HSI
     if (s.kind === 'hold') assert.match(promptText(s), new RegExp(`Aircraft HDG is ${String(s.hdg).padStart(3, '0')}°\\.`));
   }
 });
+
+test('CDI flag: TO above the dot row, FR / OFF below it, all inside the card numerals', () => {
+  for (const [flag, above] of [['TO', true], ['FROM', false], ['OFF', false]]) {
+    const svg = vor({ obs: 90, flag, deflection: 0 });
+    const y = Number(svg.match(/<rect x="110" y="(\d+)" width="34" height="18"/)[1]);
+    assert.equal(y + 18 <= 100, above, `${flag} rect y=${y}`);
+    const far = Math.hypot(144 - 100, (above ? y : y + 18) - 100);
+    assert.ok(far < 58, `${flag} corner at radius ${far}`);
+    assert.ok(svg.indexOf('id="flag"') < svg.indexOf('id="cdi"'), 'flag drawn under the needle');
+  }
+});
