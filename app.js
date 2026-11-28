@@ -192,9 +192,9 @@ function nextQuestion() {
   $('clock').textContent = '';
   $('pause').disabled = session.deadline === null;
   $('timebar').style.background = '';
-  tick();
   stopIdent();
-  if (morse) playIdent();
+  if (morse) playIdent(); // before tick(): a timeout inside it must find the ident already stopped
+  tick();
 }
 
 // The question's drawing: the instrument, or the play button for a morse ident.
@@ -206,7 +206,17 @@ function instrumentHtml(result = null, opts = {}) {
 
 // ---------- morse audio ----------
 
-const hasAudio = () => typeof globalThis.AudioContext === 'function';
+let audioFailed = false; // Web Audio threw or was refused once: write the ident out from then on
+const hasAudio = () => !audioFailed && typeof globalThis.AudioContext === 'function';
+
+// Fall back to the written ident and drop the dead play button.
+function audioFallback(s) {
+  audioFailed = true;
+  if (session?.q.scenario !== s) return; // a refusal that arrives after the question moved on
+  $('prompt').textContent = `Which morse code is ${s.ident}?`;
+  $('instrument').innerHTML = ''; // morse draws nothing else there
+  layout();
+}
 let audio = null; // created on the first ident, always inside a click / key press (autoplay policy)
 let tone = null; // the oscillator playing now
 
@@ -217,7 +227,7 @@ function playIdent() {
   stopIdent();
   try {
     audio ??= new AudioContext();
-    audio.resume();
+    audio.resume()?.catch(() => audioFallback(s));
     const { tones, total } = schedule(s.ident, 7);
     const t0 = audio.currentTime + 0.05;
     const osc = audio.createOscillator();
@@ -235,8 +245,7 @@ function playIdent() {
     osc.stop(t0 + total + 0.05);
     tone = osc;
   } catch {
-    // Web Audio failed: fall back to the written ident so the drill still works.
-    $('prompt').textContent = `Which morse code is ${s.ident}?`;
+    audioFallback(s); // Web Audio failed: the drill still works from the written ident
   }
 }
 
