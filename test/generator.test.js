@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mulberry32, makeScenario, buildQuestion, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
-import { sdiff, interceptBand, holding } from '../rules.js';
+import { sdiff, interceptBand, holding, cdiReading } from '../rules.js';
 import { defaults } from '../store.js';
 
 const ALL = { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi'] };
@@ -295,4 +295,38 @@ test('readingSteps explain the dot math when the needle is off centre', () => {
 test('readingSteps labels the stand-alone CDI "VOR"', () => {
   const s = { id: 'r', kind: 'hold', display: 'vor', flag: 'TO', inbound: 294, turn: 'nonstd', trk: 65, nav: 'VOR', hdg: 65 };
   assert.equal(readingSteps(s)[0], 'VOR: course 065° centred with TO flag → QDM 065°, you are on R-245, heading 065°');
+});
+
+const READ = { types: ['intercept', 'hold'], display: 'instruments', instruments: ['rmi', 'hsi', 'dicdi', 'vor'] };
+
+test('radial asked: P on a 5° grid, deflection reproduced, band / sector as drawn', () => {
+  const rng = mulberry32(61);
+  for (const cdiMode of ['centered', 'deflected', 'interactive']) {
+    const settings = { ...READ, extras: ['radial', 'flag'], cdiMode };
+    for (let i = 0; i < 2000; i++) {
+      const s = makeScenario(rng, settings, String(i));
+      assert.equal(s.asks[0], 'radial');
+      assert.equal(s.asks.includes('flag'), s.display !== 'rmi' && cdiMode !== 'interactive');
+      const st = instrumentState(s);
+      if (cdiMode === 'deflected' && s.display !== 'rmi') {
+        assert.equal(s.obs % 5, 0);
+        assert.ok([2, 4, 6, 8].includes(Math.abs(st.deflection)));
+        assert.equal(st.flag, s.flag);
+        assert.deepEqual(cdiReading(s.obs, st.P), { flag: st.flag, deflection: st.deflection });
+      } else {
+        assert.equal(st.P % 5, 0);
+      }
+      if (s.kind === 'intercept') {
+        const a = Math.abs(sdiff(s.radial, s.pos));
+        for (const t of [15, 30, 70]) assert.ok(Math.abs(a - t) > 1, `Δ=${a}`);
+      } else {
+        assert.equal(s.hdg, s.trk);
+      }
+    }
+  }
+});
+
+test('no extras: scenarios carry no asks field (v2 scenarios unchanged)', () => {
+  const rng = mulberry32(62);
+  for (let i = 0; i < 500; i++) assert.equal(makeScenario(rng, READ, String(i)).asks, undefined);
 });

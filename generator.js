@@ -43,41 +43,96 @@ const filtersOf = (settings) => ({ ...DEFAULT_FILTERS, ...settings.filters });
 
 const CDI = ['hsi', 'dicdi', 'vor']; // displays with a course needle and a TO/FROM flag
 
-// settings: { types, display, instruments, filters? } — see store.js defaults().
+const KEY_KIND = { holding: 'hold', radial: 'radial' }; // other stat keys are interception bands
+
+// Exam-style extra parts, in the order the reference questions ask them. Every eligible question asks
+// every ticked extra (decision). [] = a v2 question.
+function asksFor(settings, kind, display) {
+  const ex = settings.extras ?? [];
+  const a = [];
+  if (kind === 'radial' || (ex.includes('radial') && display !== 'numbers')) a.push('radial');
+  // Interactive OBS: the flag follows the user's OBS, so it is never asked (decision).
+  if (ex.includes('flag') && CDI.includes(display) && settings.cdiMode !== 'interactive') a.push('flag');
+  return a;
+}
+
+// A reading part needs an exact answer: P sits on the card's 5° ticks, or (deflected) the OBS does and
+// the needle is whole dots off. Interactive keeps a random starting OBS; P is still on the grid.
+function readable(rng, settings, display, flag) {
+  const mode = settings.cdiMode ?? 'centered';
+  const cdi = CDI.includes(display);
+  if (cdi && mode === 'deflected') {
+    const obs = 5 * int(rng, 0, 71);
+    const dev = (rng() < 0.5 ? -1 : 1) * pick(rng, [2, 4, 6, 8]);
+    return { obs, P: flag === 'FROM' ? norm(obs - dev) : norm(obs + dev + 180) }; // cdiReading inverted
+  }
+  const P = 5 * int(rng, 0, 71);
+  return cdi && mode === 'interactive' ? { P, obs: int(rng, 0, 359) } : { P };
+}
+
+// Interception fields. P === null: v1 draw order (radial first). Otherwise the radial is built around P.
+function interceptFields(rng, f, bandsOf, P) {
+  const dir = pick(rng, only(['inbound', 'outbound'], f.dirs).filter((d) => bandsOf(d).length));
+  const [lo, hi] = BANDS[pick(rng, bandsOf(dir))];
+  const radial0 = P === null ? int(rng, 0, 359) : null;
+  const off = (rng() < 0.5 ? -1 : 1) * int(rng, lo, hi);
+  return {
+    radial: P === null ? radial0 : norm(P - off),
+    dir,
+    pos: P === null ? norm(radial0 + off) : P,
+    phrasing: pick(rng, only(['radial', 'q'], f.phrasings)),
+    dist: int(rng, 30, 120) / 10,
+    hdg: int(rng, 0, 359),
+    gs: pick(rng, [90, 100, 110, 120, 140]),
+  };
+}
+
+// Holding angle d: ~20% (or ~80% with boundaryFocus) inside a ±5° either zone.
+const drawD = (rng, f) => (rng() < (f.boundaryFocus ? 0.8 : 0.2) ? pick(rng, [110, 180, 290]) + int(rng, -5, 5) : int(rng, 0, 359));
+
+// Holding fields. trk === null: v1 draw order (inbound first). Otherwise inbound is built around trk.
+function holdFields(rng, f, { trk = null } = {}) {
+  const inbound0 = trk === null ? int(rng, 0, 359) : null;
+  const turn = pick(rng, only(['std', 'nonstd'], f.turns));
+  const sgn = turn === 'std' ? 1 : -1;
+  const d = drawD(rng, f);
+  return trk === null
+    ? { inbound: inbound0, turn, trk: norm(inbound0 + sgn * d) }
+    : { inbound: norm(trk - sgn * d), turn, trk };
+}
+
+// settings: { types, display, instruments, filters?, extras?, cdiMode? } — see store.js defaults().
 export function makeScenario(rng, settings, id, stats = null) {
   const f = filtersOf(settings);
+  const types = settings.display === 'numbers' ? settings.types.filter((t) => t !== 'radial') : settings.types;
   // Adaptive: pick the stat key first (weighted toward weak spots), then build a scenario for it.
   const key = settings.adaptive && stats ? pickWeighted(rng, eligibleKeys(settings), stats) : null;
-  const kind = key ? (key === 'holding' ? 'hold' : 'intercept') : pick(rng, settings.types);
-  const bands = key && key !== 'holding' ? [key] : f.bands;
+  const kind = key ? KEY_KIND[key] ?? 'intercept' : pick(rng, types);
+  const bands = key && !KEY_KIND[key] ? [key] : f.bands;
   // HSI, DI+CDI and VOR only show VOR holds, so NDB-only holds stay on the RMI or numbers.
-  const vorOk = kind === 'intercept' || f.navs.includes('VOR');
-  const display = pickDisplay(rng, vorOk ? settings : { ...settings, instruments: only(['rmi'], settings.instruments) });
+  const vorOk = kind !== 'hold' || f.navs.includes('VOR');
+  const display = kind === 'radial'
+    ? pick(rng, settings.instruments)
+    : pickDisplay(rng, vorOk ? settings : { ...settings, instruments: only(['rmi'], settings.instruments) });
   const flag = pick(rng, ['TO', 'FROM']);
-  if (kind === 'intercept') {
-    const dir = pick(rng, only(['inbound', 'outbound'], f.dirs).filter((d) => bandsFor(d, bands).length));
-    const band = pick(rng, bandsFor(dir, bands));
-    const [lo, hi] = BANDS[band];
-    const radial = int(rng, 0, 359);
-    const pos = norm(radial + (rng() < 0.5 ? -1 : 1) * int(rng, lo, hi));
-    return withObs(rng, settings, {
-      id, kind, display, flag, radial, dir, pos,
-      phrasing: pick(rng, only(['radial', 'q'], f.phrasings)),
-      dist: int(rng, 30, 120) / 10,
-      hdg: int(rng, 0, 359),
-      gs: pick(rng, [90, 100, 110, 120, 140]),
-    });
+  const asks = asksFor(settings, kind, display);
+  const { P = null, obs } = asks.includes('radial') ? readable(rng, settings, display, flag) : {};
+  const s = { id, kind, display, flag };
+  if (kind === 'radial') {
+    Object.assign(s, { pos: P, hdg: int(rng, 0, 359) });
+  } else if (kind === 'hold') {
+    Object.assign(s, holdFields(rng, f, { trk: P === null ? null : norm(P + 180) }));
+    s.nav = display === 'rmi' || display === 'numbers' ? pick(rng, only(['NDB', 'VOR'], f.navs)) : 'VOR';
+    s.hdg = s.trk;
+  } else {
+    Object.assign(s, interceptFields(rng, f, (d) => bandsFor(d, bands), P));
   }
-  const inbound = int(rng, 0, 359);
-  const turn = pick(rng, only(['std', 'nonstd'], f.turns));
-  // ~20% (or ~80% with boundaryFocus) land in a ±5° either zone.
-  const d = rng() < (f.boundaryFocus ? 0.8 : 0.2) ? pick(rng, [110, 180, 290]) + int(rng, -5, 5) : int(rng, 0, 359);
-  const trk = turn === 'std' ? norm(inbound + d) : norm(inbound - d);
-  return withObs(rng, settings, {
-    id, kind, display, flag, inbound, turn, trk,
-    nav: display === 'rmi' || display === 'numbers' ? pick(rng, only(['NDB', 'VOR'], f.navs)) : 'VOR',
-    hdg: trk,
-  });
+  if (asks.length) s.asks = asks;
+  if (P !== null) {
+    if (obs !== undefined) s.obs = obs;
+    return s;
+  }
+  return withObs(rng, settings, s);
 }
 
 // cdiMode on HSI / DI+CDI / VOR: 'deflected' sets the OBS 1–4 whole dots (2° each) off your radial (FROM)
@@ -280,7 +335,7 @@ export function buildQuestion(s, rng) {
 // What the instruments show for a scenario. P = your radial.
 // Without s.obs the CDI is centred on the scenario's flag (v1); with s.obs it reads cdiReading.
 export function instrumentState(s) {
-  const P = s.kind === 'intercept' ? s.pos : norm(s.trk + 180);
+  const P = s.kind === 'hold' ? norm(s.trk + 180) : s.pos;
   const qdm = norm(P + 180);
   const centred = s.obs == null;
   const obs = centred ? (s.flag === 'FROM' ? P : qdm) : norm(s.obs);
