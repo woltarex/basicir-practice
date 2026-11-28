@@ -3,6 +3,11 @@ const KEY = 'basicir.v2';
 const V1_KEY = 'basicir.v1';
 const HISTORY_MAX = 30;
 
+export const TYPES = ['intercept', 'hold', 'chain', 'radial', 'morse'];
+export const INSTRUMENTS = ['rmi', 'hsi', 'dicdi', 'vor'];
+export const EXTRAS = ['radial', 'flag', 'arrival'];
+export const ASKS = ['radial', 'flag', 'time', 'turn'];
+
 // Allowed values per filter, in the order the generator draws from them (keeps v1 seeds stable).
 export const FILTER_VALUES = {
   bands: ['correction', '45', '90/45', 'overstation'],
@@ -17,13 +22,14 @@ export const defaults = () => ({
   settings: {
     types: ['intercept', 'hold'],
     display: 'numbers', // 'numbers' | 'instruments' | 'mixed'
-    instruments: ['rmi'], // subset of ['rmi', 'hsi', 'dicdi']
+    instruments: ['rmi'], // subset of INSTRUMENTS
     timer: 45, // 0..600
     length: 20, // 0 | 10 | 20
     theme: 'system', // 'system' | 'light' | 'dark'
     answerMode: 'mc', // 'mc' | 'input'
     cdiMode: 'centered', // 'centered' | 'deflected' | 'interactive'
     adaptive: false,
+    extras: [], // subset of EXTRAS: exam-style extra answers
     filters: {
       ...Object.fromEntries(Object.entries(FILTER_VALUES).map(([k, v]) => [k, [...v]])),
       boundaryFocus: false,
@@ -46,8 +52,9 @@ function validSettings(s, def) {
   const filters = { boundaryFocus: bool(f.boundaryFocus, def.filters.boundaryFocus) };
   for (const [k, ok] of Object.entries(FILTER_VALUES)) filters[k] = known(f[k], ok, def.filters[k]);
   return {
-    types: known(s.types, ['intercept', 'hold'], def.types),
-    instruments: known(s.instruments, ['rmi', 'hsi', 'dicdi'], def.instruments),
+    types: known(s.types, TYPES, def.types),
+    instruments: known(s.instruments, INSTRUMENTS, def.instruments),
+    extras: known(s.extras, EXTRAS, def.extras),
     display: oneOf(s.display, ['numbers', 'instruments', 'mixed'], def.display),
     timer: Number.isFinite(s.timer) && s.timer >= 0 && s.timer <= 600 ? s.timer : def.timer,
     length: oneOf(s.length, [0, 10, 20], def.length),
@@ -59,7 +66,17 @@ function validSettings(s, def) {
   };
 }
 
-const validMistake = (m) => isObj(m) && (m.kind === 'intercept' || m.kind === 'hold') && typeof m.id === 'string';
+function validMistake(m) {
+  if (!(isObj(m) && TYPES.includes(m.kind) && typeof m.id === 'string')) return false;
+  if (m.kind === 'chain' && !(isObj(m.hold) && Number.isFinite(m.hold.inbound) && FILTER_VALUES.turns.includes(m.hold.turn))) return false;
+  if (m.kind === 'morse' && !(typeof m.ident === 'string' && /^[A-Z]{3}$/.test(m.ident))) return false;
+  return true;
+}
+// asks keeps known values only and is dropped when empty, so v2 mistakes load byte-identical.
+function cleanMistake({ asks, ...m }) {
+  const a = known(asks, ASKS, []);
+  return a.length ? { ...m, asks: a } : m;
+}
 const validEntry = (h) => isObj(h) && ['at', 'right', 'total', 'avgMs'].every((k) => Number.isFinite(h[k]));
 
 // Guarded end to end: even touching globalThis.localStorage can throw when storage is blocked.
@@ -80,7 +97,7 @@ export function load(storage) {
     version: 2,
     settings: validSettings(isObj(d.settings) ? d.settings : {}, def.settings),
     stats: isObj(d.stats) ? Object.fromEntries(Object.entries(d.stats).filter(([, v]) => isObj(v) && ['correct', 'total', 'ms'].every((k) => Number.isFinite(v[k])))) : def.stats,
-    mistakes: Array.isArray(d.mistakes) ? d.mistakes.filter(validMistake) : def.mistakes,
+    mistakes: Array.isArray(d.mistakes) ? d.mistakes.filter(validMistake).map(cleanMistake) : def.mistakes,
     history: Array.isArray(d.history) ? d.history.filter(validEntry).slice(-HISTORY_MAX) : def.history,
   };
 }

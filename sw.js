@@ -1,6 +1,6 @@
 // Network-first so GitHub Pages updates show up immediately; the cache is the offline fallback.
-const CACHE = 'basicir-v2-2';
-const FILES = ['./', 'index.html', 'app.js', 'rules.js', 'generator.js', 'store.js', 'manifest.json', 'icon.svg', 'instruments/card.js', 'instruments/dicdi.js', 'instruments/hsi.js', 'instruments/index.js', 'instruments/overlay.js', 'instruments/rmi.js'];
+const CACHE = 'basicir-v3-1';
+const FILES = ['./', 'index.html', 'app.js', 'rules.js', 'generator.js', 'morse.js', 'store.js', 'manifest.json', 'icon.svg', 'instruments/card.js', 'instruments/dicdi.js', 'instruments/hsi.js', 'instruments/index.js', 'instruments/overlay.js', 'instruments/rmi.js'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));

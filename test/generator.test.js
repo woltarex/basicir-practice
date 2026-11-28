@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mulberry32, makeScenario, buildQuestion, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
-import { sdiff, interceptBand, holding } from '../rules.js';
+import { mulberry32, makeScenario, buildQuestion, solve, gradeParts, partsOf, promptText, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
+import { sdiff, interceptBand, holding, cdiReading, READ_MISTAKES } from '../rules.js';
 import { defaults } from '../store.js';
+import { MORSE, codeText } from '../morse.js';
+import { renderInstrument } from '../instruments/index.js';
 
 const ALL = { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi'] };
 
@@ -290,4 +292,316 @@ test('readingSteps explain the dot math when the needle is off centre', () => {
   assert.equal(readingSteps({ ...s, obs: 30 })[0], 'HSI: needle full scale at OBS 030° → turn the OBS until the needle centres: FROM 095° or TO 275° → you are on R-095, heading 140°');
   assert.equal(readingSteps({ ...s, obs: 5 })[0], 'HSI: OFF flag at OBS 005° → turn the OBS until the needle centres: FROM 095° or TO 275° → you are on R-095, heading 140°');
   assert.equal(readingSteps(s)[0], 'HSI: course 095° centred with FROM flag → you are on R-095, heading 140°'); // v1 text unchanged
+});
+
+test('readingSteps labels the stand-alone CDI "VOR"', () => {
+  const s = { id: 'r', kind: 'hold', display: 'vor', flag: 'TO', inbound: 294, turn: 'nonstd', trk: 65, nav: 'VOR', hdg: 65 };
+  assert.equal(readingSteps(s)[0], 'VOR: course 065° centred with TO flag → QDM 065°, you are on R-245, heading 065°');
+});
+
+const READ = { types: ['intercept', 'hold'], display: 'instruments', instruments: ['rmi', 'hsi', 'dicdi', 'vor'] };
+
+test('radial asked: P on a 5° grid, deflection reproduced, band / sector as drawn', () => {
+  const rng = mulberry32(61);
+  for (const cdiMode of ['centered', 'deflected', 'interactive']) {
+    const settings = { ...READ, extras: ['radial', 'flag'], cdiMode };
+    for (let i = 0; i < 2000; i++) {
+      const s = makeScenario(rng, settings, String(i));
+      assert.equal(s.asks[0], 'radial');
+      assert.equal(s.asks.includes('flag'), s.display !== 'rmi' && cdiMode !== 'interactive');
+      const st = instrumentState(s);
+      if (cdiMode === 'deflected' && s.display !== 'rmi') {
+        assert.equal(s.obs % 5, 0);
+        assert.ok([2, 4, 6, 8].includes(Math.abs(st.deflection)));
+        assert.equal(st.flag, s.flag);
+        assert.deepEqual(cdiReading(s.obs, st.P), { flag: st.flag, deflection: st.deflection });
+      } else {
+        assert.equal(st.P % 5, 0);
+      }
+      if (s.kind === 'intercept') {
+        const a = Math.abs(sdiff(s.radial, s.pos));
+        for (const t of [15, 30, 70]) assert.ok(Math.abs(a - t) > 1, `Δ=${a}`);
+      } else {
+        assert.equal(s.hdg, s.trk);
+      }
+    }
+  }
+});
+
+test('no extras: scenarios carry no asks field (v2 scenarios unchanged)', () => {
+  const rng = mulberry32(62);
+  for (let i = 0; i < 500; i++) assert.equal(makeScenario(rng, READ, String(i)).asks, undefined);
+});
+
+const ref302 = { id: 'r302', kind: 'intercept', display: 'hsi', flag: 'TO', obs: 280, radial: 142, dir: 'outbound', pos: 108, phrasing: 'radial', dist: 5, hdg: 270, gs: 120, asks: ['radial'] };
+const ref322 = { id: 'r322', kind: 'intercept', display: 'hsi', flag: 'TO', obs: 340, radial: 105, dir: 'inbound', pos: 156, phrasing: 'radial', dist: 5, hdg: 330, gs: 120, asks: ['radial', 'flag'] };
+// Every distractor text → label seen over many option shuffles (only 4 make it into one question).
+const allLeads = (s) => {
+  const got = new Map();
+  for (let seed = 1; seed < 60; seed++) for (const o of buildQuestion(s, mulberry32(seed)).options) if (o.mistake) got.set(o.text, o.mistake);
+  return got;
+};
+
+test('101302 golden: R-108, 90/45 232 / 187; R-092 is the wrong-side misread', () => {
+  const q = buildQuestion(ref302, mulberry32(1));
+  assert.equal(q.options[q.correctIndex].text, 'Actual radial: 108°, 90°/45°, initial track 232°, interception track 187°');
+  const got = allLeads(ref302);
+  assert.equal(got.get('Actual radial: 092°, 90°/45°, initial track 232°, interception track 187°'), 'deflection read on the wrong side');
+  assert.equal(got.get('Actual radial: 288°, Track to station (108°), then over-station interception track 153°'), 'reciprocal radial (TO/FROM read backwards)');
+});
+
+test('101322 golden: R-156 TO, 90/45 015 / 330; R-164, R-336 and the flag misread offered', () => {
+  const q = buildQuestion(ref322, mulberry32(1));
+  assert.deepEqual(q.parts, ['radial', 'flag', 'intercept']);
+  assert.equal(q.options[q.correctIndex].text, 'Actual radial: 156°, flag: TO, 90°/45°, initial track 015°, interception track 330°');
+  assert.match(q.prompt, /What is the actual radial, TO\/FROM flag, type of interception, initial track and interception track\? \(No wind\)$/);
+  const got = allLeads(ref322);
+  assert.equal(got.get('Actual radial: 164°, flag: TO, 90°/45°, initial track 015°, interception track 330°'), 'deflection read on the wrong side');
+  assert.equal(got.get('Actual radial: 336°, flag: FROM, 90°/45°, initial track 015°, interception track 330°'), 'reciprocal radial (TO/FROM read backwards)');
+  assert.equal(got.get('Actual radial: 156°, flag: FROM, 90°/45°, initial track 015°, interception track 330°'), 'TO/FROM flag misread');
+  const ok = gradeParts(q, { radial: 157, flag: 'TO', intercept: { type: '90/45', initial: 15, intercept: 330 } });
+  assert.equal(ok.correct, true);
+  const bad = gradeParts(q, { radial: 164, flag: 'TO', intercept: { type: '90/45', initial: 15, intercept: 330 } });
+  assert.deepEqual([bad.correct, bad.mistake, bad.parts.map((p) => p.correct)], [false, 'deflection read on the wrong side', [false, true, true]]);
+});
+
+test('v2 prompts and option texts are unchanged without extras', () => {
+  const ic = { id: 't', kind: 'intercept', display: 'numbers', flag: 'TO', radial: 350, dir: 'inbound', pos: 35, phrasing: 'radial', dist: 8, hdg: 0, gs: 100 };
+  assert.equal(promptText(ic), 'You are on radial 035°, 8.0 NM from the station, HDG 000°, GS 100 kt. You have to intercept radial 350° flying inbound. What is the type of interception, initial track and interception track? (No wind)');
+  const hd = { id: 't', kind: 'hold', display: 'numbers', flag: 'TO', inbound: 100, turn: 'std', trk: 200, nav: 'VOR', hdg: 200 };
+  assert.equal(promptText(hd), 'You have to join a STD holding over the VOR, inbound track 100°. Your track to the VOR is 200°. What is your entry type and initial track? (No wind)');
+  assert.deepEqual(partsOf(ic), ['intercept']);
+  const q = buildQuestion(ic, mulberry32(1));
+  assert.equal(q.options[q.correctIndex].text, '90°/45°, initial track 260°, interception track 215°');
+});
+
+// Each phase widens V3_SWEEP to include its own types and extras.
+const V3_SWEEP = { types: ['intercept', 'hold', 'radial', 'chain', 'morse'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag', 'arrival'] };
+test('every v3 question: one correct, 4–5 distinct options, JSON round-trip, exact answer has no NaN', () => {
+  for (const cdiMode of ['centered', 'deflected', 'interactive']) {
+    const rng = mulberry32(70);
+    for (let i = 0; i < 4000; i++) {
+      const q = buildQuestion(makeScenario(rng, { ...V3_SWEEP, cdiMode }, String(i)), rng);
+      const texts = q.options.map((o) => o.text);
+      assert.equal(new Set(texts).size, texts.length, texts.join(' | '));
+      assert.ok(q.options.length >= 4 && q.options.length <= 5, `${q.scenario.kind} ${q.options.length}`);
+      assert.equal(q.options.filter((o) => o.mistake === null).length, 1);
+      assert.ok(!/NaN|undefined/.test(texts.join(' ')), texts.join(' | '));
+      assert.deepEqual(buildQuestion(JSON.parse(JSON.stringify(q.scenario)), mulberry32(3)), buildQuestion(q.scenario, mulberry32(3)));
+    }
+  }
+});
+
+test('radial drill: never numbers, only the radial asked, R### options', () => {
+  const rng = mulberry32(95);
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], cdiMode: 'deflected' }, String(i)), rng);
+    assert.notEqual(q.scenario.display, 'numbers');
+    assert.deepEqual(q.parts, ['radial']);
+    assert.ok(q.prompt.endsWith('What is the actual radial?'));
+    assert.match(q.options[q.correctIndex].text, /^R\d{3}°$/);
+    assert.equal(q.statKey, 'radial');
+  }
+});
+
+test('101333 golden: R156 with R164 / R344 / R336 offered', () => {
+  const q = buildQuestion({ id: 'x', kind: 'radial', display: 'hsi', flag: 'TO', obs: 340, pos: 156, hdg: 330, asks: ['radial'] }, mulberry32(2));
+  assert.deepEqual(Object.fromEntries(q.options.map((o) => [o.text, o.mistake])), {
+    'R156°': null,
+    'R164°': 'deflection read on the wrong side',
+    'R336°': 'reciprocal radial (TO/FROM read backwards)',
+    'R344°': 'reciprocal radial (TO/FROM read backwards), deflection read on the wrong side',
+    'R330°': 'heading read as the radial',
+  });
+});
+
+test('radial: setupError and eligible keys', () => {
+  assert.equal(setupError({ types: ['radial'], display: 'numbers', instruments: ['rmi'] }), 'Radial reading needs an instrument display.');
+  assert.equal(setupError({ types: ['radial', 'hold'], display: 'numbers', instruments: ['rmi'] }), '');
+  assert.deepEqual(eligibleKeys({ types: ['radial'], display: 'numbers', instruments: ['rmi'] }), []);
+  assert.deepEqual(eligibleKeys({ types: ['radial'], display: 'mixed', instruments: ['rmi'] }), ['radial']);
+});
+
+test('reading distractors never grade correct, and radial-drill labels match gradeRadial', () => {
+  const cdiModes = ['centered', 'deflected', 'interactive'];
+  const extrasSets = [['radial', 'flag'], ['radial'], ['flag']];
+  const rng = mulberry32(31);
+  let n = 0;
+  for (const cdiMode of cdiModes) for (const asks of extrasSets) for (let i = 0; i < 1000; i++) {
+    const st = { types: ['intercept', 'hold', 'radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], cdiMode, extras: asks };
+    const s = makeScenario(rng, st, String(i));
+    const q = buildQuestion(s, rng);
+    const t = instrumentState(s);
+    const correct = q.options[q.correctIndex].text;
+    const readAnswer = (text) => {
+      const radial = text.match(/(?:R|Actual radial: )(\d{3})°/);
+      const flag = text.match(/flag: (TO|FROM)/);
+      return { radial: radial ? Number(radial[1]) : undefined, flag: flag ? flag[1] : undefined };
+    };
+    for (const o of q.options) {
+      if (o.mistake === null) continue;
+      const got = readAnswer(o.text);
+      const stripped = (x) => x.replace(/(?:R\d{3}°|Actual radial: \d{3}°)/, '').replace(/flag: (TO|FROM)/, '');
+      if (stripped(o.text) !== stripped(correct)) continue; // task differs: not a pure reading distractor
+      n++;
+      const input = { radial: got.radial ?? t.P, flag: got.flag ?? t.flag };
+      const g = gradeParts({ ...q, parts: q.parts.filter((p) => p === 'radial' || p === 'flag') }, input);
+      assert.equal(g.correct, false, `${JSON.stringify(s)} ${o.text} (${o.mistake}) grades correct`);
+      if (s.kind === 'radial') assert.equal(g.mistake, o.mistake, `${JSON.stringify(s)} ${o.text}`);
+    }
+  }
+  assert.ok(n > 1000);
+});
+
+test('reading distractor regressions: 1° needle, padding next to the mirror, READ_BACK with only the flag asked', () => {
+  const a = { id: 'x', kind: 'radial', display: 'hsi', flag: 'FROM', pos: 100, hdg: 121, asks: ['radial'], obs: 99 };
+  const qa = buildQuestion(a, mulberry32(1));
+  assert.ok(!qa.options.some((o) => o.mistake === 'deflection read on the wrong side'));
+  const b = { id: 'x', kind: 'radial', display: 'vor', flag: 'FROM', pos: 151, hdg: 36, asks: ['radial'], obs: 155 };
+  const qb = buildQuestion(b, mulberry32(1));
+  for (const o of qb.options.filter((o) => o.mistake)) assert.equal(gradeParts(qb, { radial: Number(o.text.slice(1, 4)) }).mistake, o.mistake);
+  const s = makeScenario(mulberry32(5), { types: ['intercept'], display: 'instruments', instruments: ['hsi'], cdiMode: 'centered', extras: ['flag'] }, 'x');
+  const q = buildQuestion(s, mulberry32(6));
+  const flag = q.options[q.correctIndex].text.match(/flag: (TO|FROM)/)[1];
+  for (const o of q.options.filter((o) => o.mistake && o.mistake.startsWith('TO/FROM (needle'))) assert.ok(!o.text.includes(`flag: ${flag}`));
+});
+
+test('101216 / 101236 golden: R-245, 1.0 min, parallel 114 right / teardrop 053 right', () => {
+  const base = { kind: 'hold', display: 'vor', flag: 'TO', trk: 65, nav: 'VOR', hdg: 65, asks: ['radial', 'time', 'turn'] };
+  for (const [s, text] of [
+    [{ ...base, id: 'a', inbound: 294, turn: 'nonstd', dist: 2, gs: 120 }, 'Actual radial: 245°, time to go: 1.0 min, Parallel, initial track 114°, turn after 1 min: right'],
+    [{ ...base, id: 'b', inbound: 263, turn: 'std', dist: 3, gs: 180 }, 'Actual radial: 245°, time to go: 1.0 min, Teardrop, initial track 053°, turn after 1 min: right'],
+  ]) {
+    const q = buildQuestion(s, mulberry32(1));
+    assert.equal(q.options[q.correctIndex].text, text);
+    assert.deepEqual(q.parts, ['radial', 'time', 'hold', 'turn']);
+    assert.match(q.prompt, /^You are \d\.0 NM from the station at the given radial, GS \d+ kt\. .*what is the direction of the turn\? \(No wind\)$/);
+    assert.equal(gradeParts(q, { radial: 245, time: 1, hold: { entry: q.result.entry, initial: q.result.initial }, turn: 'right' }).correct, true);
+    assert.equal(gradeParts(q, { radial: 245, time: 1, hold: { entry: q.result.entry, initial: q.result.initial }, turn: 'left' }).mistake.startsWith('turn direction mirrored'), true);
+  }
+});
+
+test('arrival questions never land in an either zone, even with boundaryFocus', () => {
+  const rng = mulberry32(80);
+  const settings = { types: ['hold'], display: 'mixed', instruments: ['rmi', 'vor'], extras: ['arrival'], filters: { ...defaults().settings.filters, boundaryFocus: true } };
+  for (let i = 0; i < 3000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    assert.equal(q.result.either, null);
+    assert.deepEqual(q.scenario.asks, ['time', 'turn']);
+    assert.ok([90, 120, 150, 180].includes(q.scenario.gs));
+    assert.equal(q.scenario.dist, Math.round(q.scenario.dist * 10) / 10); // 0.1 NM steps
+  }
+});
+
+test('arrival options never pair an Either answer with a single turn direction', () => {
+  const rng = mulberry32(81);
+  const settings = { types: ['hold'], display: 'instruments', instruments: ['rmi', 'hsi'], cdiMode: 'deflected', extras: ['radial', 'arrival'], filters: { ...defaults().settings.filters, boundaryFocus: true } };
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    for (const o of q.options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
+  }
+  const s = { id: '4-123', kind: 'hold', display: 'rmi', flag: 'FROM', inbound: 95, turn: 'nonstd', trk: 100, nav: 'VOR', hdg: 100, dist: 10.5, gs: 180, asks: ['radial', 'time', 'turn'] };
+  for (const o of buildQuestion(s, mulberry32(1)).options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
+});
+
+test('101316 golden chain: R-080 inbound → 90/45 350 / 305, then Non-STD 037 teardrop 247', () => {
+  const s = { id: 'c', kind: 'chain', display: 'hsi', flag: 'FROM', radial: 80, dir: 'inbound', pos: 125, phrasing: 'radial', dist: 6, hdg: 125, gs: 120, hold: { inbound: 37, turn: 'nonstd' } };
+  const r = solve(s);
+  assert.deepEqual([r.intercept.type, r.intercept.initial, r.intercept.intercept, r.hold.trk, r.hold.entry, r.hold.initial], ['90/45', 350, 305, 260, 'teardrop', 247]);
+  assert.ok(r.steps.includes('Established inbound: track to the fix = 260°'));
+  const q = buildQuestion(s, mulberry32(1));
+  assert.deepEqual(q.parts, ['intercept', 'hold']);
+  assert.equal(q.options[q.correctIndex].text, '90°/45°, initial track 350°, interception track 305°; then Teardrop, initial track 247°');
+  assert.match(q.prompt, /Once established inbound you are required to join a Non-STD holding, inbound TRK 037°\. What is the type of entry and initial track after passing the station\? \(No wind\)$/);
+  assert.equal(allLeads(s).get('90°/45°, initial track 350°, interception track 305°; then Special direct, hold 305° for 15 s, then turn left to TRK 217°'),
+    'holding solved from the present position — not the intercepted track');
+  assert.equal(gradeParts(q, { intercept: { type: '90/45', initial: 350, intercept: 305 }, hold: { entry: 'teardrop', initial: 247 } }).correct, true);
+  assert.equal(q.statKey, 'chain');
+});
+
+test('chain over-station: track to the fix = QDM K; filters, setupError and keys', () => {
+  const s = { id: 'o', kind: 'chain', display: 'numbers', flag: 'TO', radial: 161, dir: 'outbound', pos: 77, phrasing: 'radial', dist: 6, hdg: 0, gs: 120, hold: { inbound: 300, turn: 'std' } };
+  assert.equal(solve(s).hold.trk, 257);
+  const f = defaults().settings.filters;
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...f, dirs: ['outbound'], bands: ['45'] } }), 'Chained questions need inbound or over-station interception.');
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...f, dirs: ['outbound'] } }), '');
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...f, turns: [] } }), 'Pick STD, Non-STD or both.');
+  assert.deepEqual(eligibleKeys({ types: ['chain', 'radial'], display: 'mixed', instruments: ['rmi'] }), ['chain', 'radial']);
+  const rng = mulberry32(90);
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['chain'], display: 'mixed', instruments: ['rmi', 'hsi'], extras: ['arrival'] }, String(i)), rng);
+    assert.equal(q.scenario.dir === 'inbound', q.result.intercept.type !== 'overstation');
+    assert.equal(q.result.hold.either, null);
+    assert.deepEqual(q.scenario.asks, ['turn']);
+  }
+});
+
+test('chain questions with arrival never pair an Either hold with a turn direction', () => {
+  const rng = mulberry32(91);
+  const settings = { types: ['chain'], display: 'instruments', instruments: ['rmi', 'hsi'], cdiMode: 'deflected', extras: ['radial', 'arrival'], filters: { ...defaults().settings.filters, boundaryFocus: true } };
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    for (const o of q.options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
+  }
+});
+
+test('chain with no phrasing ticked is a setup error', () => {
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...defaults().settings.filters, phrasings: [] } }), 'Pick at least one phrasing (radial or QDM / QDR).');
+});
+
+test('outbound chain reading misreads that change the tracks stay over-station', () => {
+  const rng = mulberry32(92);
+  const settings = { types: ['chain'], display: 'instruments', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], cdiMode: 'deflected', extras: ['radial', 'arrival'], filters: { ...defaults().settings.filters, dirs: ['outbound'] } };
+  const reads = Object.values(READ_MISTAKES);
+  const tracks = (text) => text.replace(/^Actual radial: \d{3}°, /, '').replace(/, turn after 1 min: \w+$/, '');
+  let n = 0;
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    const correct = tracks(q.options[q.correctIndex].text);
+    for (const o of q.options) {
+      if (!reads.some((m) => o.mistake?.includes(m)) || tracks(o.text) === correct) continue;
+      n++;
+      assert.ok(tracks(o.text).split('; then ')[0].includes('Track to station'), o.text);
+    }
+  }
+  assert.ok(n > 0);
+  const s = { id: 'os-6', kind: 'chain', display: 'rmi', flag: 'TO', radial: 70, dir: 'outbound', pos: 285, phrasing: 'q', dist: 7.3, hdg: 151, gs: 90, hold: { inbound: 59, turn: 'nonstd' }, asks: ['radial', 'turn'] };
+  for (const o of buildQuestion(s, mulberry32(1)).options) assert.ok(!o.mistake || !/^Actual radial: 105°/.test(o.text) || tracks(o.text) === tracks(buildQuestion(s, mulberry32(1)).options.find((x) => x.mistake === null).text), o.text);
+});
+
+test('morse questions: 3-letter ident, 5 options each one letter off, nothing drawn', () => {
+  const rng = mulberry32(99);
+  for (let i = 0; i < 500; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['morse'], display: 'numbers', instruments: [] }, String(i)), rng);
+    assert.match(q.scenario.ident, /^[A-Z]{3}$/);
+    assert.equal(q.prompt, 'Which morse code do you hear?');
+    assert.equal(q.options.length, 5);
+    for (const o of q.options) {
+      const id = o.text.split('   ').map((g) => Object.keys(MORSE).find((k) => codeText(k) === g)).join('');
+      assert.equal([...id].filter((c, k) => c !== q.scenario.ident[k]).length, o.mistake ? 1 : 0);
+      if (o.mistake) assert.match(o.mistake, /^letter [123] misheard \([A-Z] for [A-Z]\)$/);
+    }
+    assert.equal(renderInstrument(q.scenario, q.result), '');
+    assert.equal(gradeParts(q, { ident: q.scenario.ident.toLowerCase() }).correct, true);
+    assert.equal(q.statKey, 'morse');
+  }
+  assert.deepEqual(eligibleKeys({ types: ['morse'], display: 'numbers', instruments: [] }), ['morse']);
+});
+
+test('flag asked alone: the read-backwards option carries the flag label the typed grader gives', () => {
+  const s = { id: 'x329', kind: 'intercept', display: 'dicdi', flag: 'TO', radial: 26, dir: 'outbound', pos: 7, phrasing: 'q', dist: 6.8, hdg: 207, gs: 120, asks: ['flag'], obs: 189 };
+  const rng = mulberry32(1);
+  for (let i = 0; i < 50; i++) {
+    const q = buildQuestion(s, rng);
+    for (const o of q.options) assert.ok(!/read backwards/.test(o.mistake ?? ''), o.mistake);
+  }
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['intercept', 'hold', 'chain'], display: 'instruments', instruments: ['hsi', 'dicdi', 'vor'], extras: ['flag'] }, String(i)), rng);
+    if (q.parts.includes('flag') && !q.parts.includes('radial')) for (const o of q.options) assert.ok(!/read backwards/.test(o.mistake ?? ''), o.mistake);
+  }
+});
+
+test('morse only needs no instrument', () => {
+  assert.equal(setupError({ types: ['morse'], display: 'instruments', instruments: [] }), '');
+  assert.match(setupError({ types: ['morse', 'hold'], display: 'instruments', instruments: [] }), /instrument/);
 });

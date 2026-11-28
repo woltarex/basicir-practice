@@ -1,12 +1,13 @@
-import { mulberry32, makeScenario, buildQuestion, emphasisParts, setupError, summarize, instrumentState } from './generator.js';
+import { mulberry32, makeScenario, buildQuestion, emphasisParts, setupError, summarize, instrumentState, gradeParts } from './generator.js';
 import { renderInstrument, overlay } from './instruments/index.js';
 import { sectorDiagram } from './instruments/overlay.js';
-import { norm, fmt, gradeFreeInput, EITHER_PAIRS } from './rules.js';
+import { norm, fmt, parseMinutes, EITHER_PAIRS } from './rules.js';
+import { schedule, spokenCode, codeText } from './morse.js';
 import { load, save, record, recordSession, clearMistakes, resetStats, historyAverage } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('setup');
-const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding' };
+const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding', radial: 'Radial reading', chain: 'Interception → holding', morse: 'Morse ident' };
 
 function applyTheme() {
   const t = data.settings.theme;
@@ -29,6 +30,7 @@ function fillSetup() {
   const s = data.settings;
   form.querySelectorAll('[name=types]').forEach((el) => (el.checked = s.types.includes(el.value)));
   form.querySelectorAll('[name=instruments]').forEach((el) => (el.checked = s.instruments.includes(el.value)));
+  form.querySelectorAll('[name=extras]').forEach((el) => (el.checked = s.extras.includes(el.value)));
   form.querySelectorAll('[name=display]').forEach((el) => (el.checked = el.value === s.display));
   form.querySelectorAll('[name=cdiMode]').forEach((el) => (el.checked = el.value === s.cdiMode));
   form.querySelectorAll('[name=answerMode]').forEach((el) => (el.checked = el.value === s.answerMode));
@@ -55,6 +57,7 @@ function readSetup() {
     ...data.settings,
     types: checked('types'),
     instruments: checked('instruments'),
+    extras: checked('extras'),
     display: checked('display')[0] ?? 'numbers',
     cdiMode: checked('cdiMode')[0] ?? 'centered',
     answerMode: checked('answerMode')[0] ?? 'mc',
@@ -116,6 +119,7 @@ function twoClick(btn, confirmText, action, needsConfirm = () => true) {
 function optionButton(o, idx) {
   const b = document.createElement('button');
   b.className = 'opt';
+  if (session.q.scenario.kind === 'morse') b.setAttribute('aria-label', `${idx + 1}: ${spokenCode(o.text)}`);
   const key = document.createElement('kbd');
   key.textContent = String(idx + 1);
   const label = document.createElement('span');
@@ -156,7 +160,9 @@ function nextQuestion() {
   session.q = q;
   // Reviewed interactive scenarios keep their stored OBS: give the control back if it is unreadable as stored.
   const st = s.obs != null ? instrumentState(s) : null;
-  const interactive = st != null && (data.settings.cdiMode === 'interactive' || st.flag === 'OFF' || Math.abs(st.deflection) > 10);
+  // An asked flag is graded as stored, so it never gets an OBS control that would change it (the generator never asks it interactively).
+  const interactive = st != null && !s.asks?.includes('flag') &&
+    (data.settings.cdiMode === 'interactive' || st.flag === 'OFF' || Math.abs(st.deflection) > 10);
   session.liveObs = interactive ? s.obs : null;
   $('obsBar').hidden = !interactive;
   if (interactive) $('obsValue').textContent = `OBS ${fmt(s.obs)}°`;
@@ -164,10 +170,12 @@ function nextQuestion() {
   session.i++;
 
   $('progress').textContent = session.n ? `${session.i} / ${session.n}` : `#${session.i}`;
-  $('prompt').textContent = q.prompt;
-  $('instrument').innerHTML = renderInstrument(liveScenario());
+  const morse = s.kind === 'morse';
+  $('prompt').textContent = morse && !hasAudio() ? writtenIdent(s) : q.prompt;
+  $('instrument').innerHTML = instrumentHtml();
   layout();
   $('feedback').hidden = true;
+  $('options').classList.toggle('morse', morse);
   $('options').replaceChildren(...q.options.map(optionButton));
   const typed = session.mode === 'input';
   $('options').hidden = typed;
@@ -186,7 +194,69 @@ function nextQuestion() {
   $('clock').textContent = '';
   $('pause').disabled = session.deadline === null;
   $('timebar').style.background = '';
+  stopIdent();
+  if (morse) playIdent(); // before tick(): a timeout inside it must find the ident already stopped
   tick();
+}
+
+// The question's drawing: the instrument, or the play button for a morse ident.
+function instrumentHtml(result = null, opts = {}) {
+  const s = liveScenario();
+  if (s.kind === 'morse') return hasAudio() ? '<button id="playIdent" type="button" class="play">▶ Play ident (R)</button>' : '';
+  return renderInstrument(s, result, opts);
+}
+
+// ---------- morse audio ----------
+
+let audioFailed = false; // Web Audio threw or was refused once: write the ident out from then on
+const hasAudio = () => !audioFailed && typeof globalThis.AudioContext === 'function';
+
+// No audio: MC asks letters → code; typed asks code → letters (showing the letters would give the answer away).
+const writtenIdent = (s) => (session.mode === 'input' ? `Which ident is ${codeText(s.ident)}?` : `Which morse code is ${s.ident}?`);
+
+// Fall back to the written ident and drop the dead play button.
+function audioFallback(s) {
+  audioFailed = true;
+  if (session?.q.scenario !== s) return; // a refusal that arrives after the question moved on
+  $('prompt').textContent = writtenIdent(s);
+  $('instrument').innerHTML = ''; // morse draws nothing else there
+  layout();
+}
+let audio = null; // created on the first ident, always inside a click / key press (autoplay policy)
+let tone = null; // the oscillator playing now
+
+// One 1020 Hz sine per playback; 5 ms ramps on every tone so there are no clicks.
+function playIdent() {
+  const s = session?.q.scenario;
+  if (s?.kind !== 'morse' || session.paused || !hasAudio()) return;
+  stopIdent();
+  try {
+    audio ??= new AudioContext();
+    audio.resume()?.catch(() => audioFallback(s));
+    const { tones, total } = schedule(s.ident, 7);
+    const t0 = audio.currentTime + 0.05;
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.frequency.value = 1020;
+    gain.gain.setValueAtTime(0, t0);
+    for (const { at, dur } of tones) {
+      gain.gain.setValueAtTime(0, t0 + at);
+      gain.gain.linearRampToValueAtTime(0.3, t0 + at + 0.005);
+      gain.gain.setValueAtTime(0.3, t0 + at + dur - 0.005);
+      gain.gain.linearRampToValueAtTime(0, t0 + at + dur);
+    }
+    osc.connect(gain).connect(audio.destination);
+    osc.start(t0);
+    osc.stop(t0 + total + 0.05);
+    tone = osc;
+  } catch {
+    audioFallback(s); // Web Audio failed: the drill still works from the written ident
+  }
+}
+
+function stopIdent() {
+  try { tone?.stop(); } catch { /* already stopped */ }
+  tone = null;
 }
 
 // The scenario as currently shown: in interactive mode the user's OBS replaces the generated one.
@@ -201,13 +271,13 @@ function turnObs(delta) {
   session.liveObs = norm(session.liveObs + delta);
   $('obsValue').textContent = `OBS ${fmt(session.liveObs)}°`;
   if (session.answered) drawSolution();
-  else { $('instrument').innerHTML = renderInstrument(liveScenario()); layout(); }
+  else { $('instrument').innerHTML = instrumentHtml(); layout(); }
 }
 
 function drawSolution() {
   const q = session.q, v = session.view;
   const numbers = q.scenario.display === 'numbers'; // the rose is the only drawing there: overlay/frame choices do not apply
-  $('instrument').innerHTML = renderInstrument(liveScenario(), v.overlay || numbers ? q.result : null, { northUp: v.northUp });
+  $('instrument').innerHTML = instrumentHtml(v.overlay || numbers ? q.result : null, { northUp: v.northUp });
   $('legend').hidden = !v.overlay && !numbers;
   $('obsBar').hidden = session.liveObs == null || (session.answered && v.northUp && v.overlay); // north-up frame: OBS no longer changes the drawing
   layout();
@@ -262,7 +332,7 @@ function setPaused(on) {
   $('qgrid').classList.toggle('paused', on);
   $('resume').hidden = !on;
   $('pause').textContent = on ? 'Resume' : 'Pause';
-  if (!on) { tick(); refocusFree(); }
+  if (on) stopIdent(); else { tick(); focusNext(); playIdent(); }
 }
 
 const CHOICES = {
@@ -270,6 +340,7 @@ const CHOICES = {
   hold: [['direct', 'Direct'], ['special', 'Special direct'], ['teardrop', 'Teardrop'], ['parallel', 'Parallel'], ['either', 'Either …']],
 };
 const PAIR_NAME = { direct: 'Direct', special: 'Special direct', teardrop: 'Teardrop', parallel: 'Parallel' };
+const PART_NAME = { radial: 'Radial', flag: 'Flag', intercept: 'Interception', hold: 'Entry', time: 'Time', turn: 'Turn', ident: 'Ident' };
 
 function segButtons(box, items, selected, onPick, keyed) {
   box.replaceChildren(...items.map(([value, text], i) => {
@@ -284,65 +355,138 @@ function segButtons(box, items, selected, onPick, keyed) {
   }));
 }
 
-// Show only the fields the chosen answer type needs, with the right labels.
-function syncFree() {
-  const { choice, pair } = session.free;
-  const kind = session.q.result.kind;
-  const intercept = kind === 'intercept';
-  const two = choice === '90/45' || choice === 'overstation';
-  segButtons($('fiChoices'), CHOICES[kind], choice, pickChoice, true);
-  $('fiPair').hidden = choice !== 'either';
-  if (choice === 'either') {
-    segButtons($('fiPair'), EITHER_PAIRS.map((p) => [p.join('|'), p.map((e) => PAIR_NAME[e]).join(' / ')]), pair?.join('|'),
-      (v) => { session.free.pair = v.split('|'); syncFree(); $('fiSubmit').focus(); }, false);
+// A segmented choice. Number keys pick inside the group that has focus (see keydown).
+function segGroup(label, items, onPick) {
+  const box = document.createElement('div');
+  box.className = 'tools seg';
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', label);
+  const g = { box, items, value: null };
+  g.render = () => segButtons(box, items, g.value, g.pick, true);
+  g.pick = (v) => {
+    if (session.answered || session.paused) return;
+    g.value = v;
+    $('fiHint').hidden = true;
+    g.render();
+    onPick(v);
+  };
+  g.render();
+  return g;
+}
+
+// A labelled text field that only takes the characters `allow` matches. Fields without letters get
+// data-digits: P and the OBS bracket keys keep working from inside them.
+function field(text, { allow = /[0-9]/, maxLength = 3, mode = 'numeric' } = {}) {
+  const row = document.createElement('label');
+  const span = document.createElement('span');
+  span.textContent = text;
+  const input = document.createElement('input');
+  input.inputMode = mode;
+  input.maxLength = maxLength;
+  input.size = maxLength + 1;
+  if (mode !== 'text') input.dataset.digits = '';
+  input.addEventListener('keydown', (e) => {
+    if (e.key.length === 1 && (session?.paused || !allow.test(e.key)) && !(e.ctrlKey || e.metaKey || e.altKey)) e.preventDefault();
+  });
+  row.append(span, input);
+  return { row, span, input };
+}
+const num = (input) => (input.value.trim() === '' ? NaN : Number(input.value));
+
+// A captioned choice row (flag, turn).
+function choiceRow(caption, items, key) {
+  const g = segGroup(caption, items, focusNext);
+  const el = document.createElement('div');
+  el.className = 'part';
+  const cap = document.createElement('span');
+  cap.textContent = caption;
+  el.append(cap, g.box);
+  return { el, groups: [g], done: () => g.value !== null, read: () => ({ [key]: g.value }) };
+}
+
+// The v2 answer block for one task: type / entry, the either pair, and the track fields it needs.
+function taskBlock(kind) {
+  const el = document.createElement('div');
+  el.className = 'task';
+  const initial = field('Initial track');
+  const intercept = field('Interception track');
+  const pair = segGroup('Either pair', EITHER_PAIRS.map((p) => [p.join('|'), p.map((e) => PAIR_NAME[e]).join(' / ')]), focusNext);
+  const type = segGroup(kind === 'intercept' ? 'Interception type' : 'Holding entry', CHOICES[kind], (v) => {
+    if (v !== 'either') pair.value = null;
+    sync();
+    focusNext();
+  });
+  function sync() {
+    const choice = type.value;
+    const two = choice === '90/45' || choice === 'overstation';
+    pair.box.hidden = choice !== 'either';
+    pair.render();
+    initial.row.hidden = kind === 'intercept' ? !two : choice === null || choice === 'either';
+    intercept.row.hidden = kind !== 'intercept' || choice === null;
+    initial.span.textContent = kind === 'intercept'
+      ? (choice === 'overstation' ? 'Track to station' : 'Initial track')
+      : (choice === 'special' ? 'Outbound track after 15 s' : 'Initial track');
+    intercept.span.textContent = two ? 'Interception track' : 'Track (initial = interception)';
   }
-  $('fiInitialRow').hidden = intercept ? !two : choice === null || choice === 'either';
-  $('fiInterceptRow').hidden = !intercept || choice === null;
-  $('fiInitialLabel').textContent = intercept
-    ? (choice === 'overstation' ? 'Track to station' : 'Initial track')
-    : (choice === 'special' ? 'Outbound track after 15 s' : 'Initial track');
-  $('fiInterceptLabel').textContent = two ? 'Interception track' : 'Track (initial = interception)';
+  el.append(type.box, pair.box, initial.row, intercept.row);
+  sync();
+  return {
+    el, task: true, groups: [type, pair],
+    done: () => type.value !== null,
+    read: () => (kind === 'intercept'
+      ? { intercept: { type: type.value, initial: num(initial.input), intercept: num(intercept.input) } }
+      : { hold: { entry: type.value, eitherPair: pair.value?.split('|') ?? null, initial: num(initial.input) } }),
+  };
 }
 
-// Chrome blurs a hidden field on pause and the Rules dialog returns focus to its button: put it back
-// so the next digit is typed into the field, not read as an answer-type key.
-function refocusFree() {
+// One row builder per answer part (generator.js partsOf), in the order the question asks.
+const ROWS = {
+  radial: () => { const f = field('Actual radial'); return { el: f.row, groups: [], done: () => true, read: () => ({ radial: num(f.input) }) }; },
+  flag: () => choiceRow('TO/FROM flag', [['TO', 'TO'], ['FROM', 'FROM']], 'flag'),
+  time: () => {
+    const f = field('Time to go (min)', { allow: /[0-9.,:]/, maxLength: 5, mode: 'decimal' });
+    return { el: f.row, groups: [], done: () => true, read: () => ({ time: parseMinutes(f.input.value) }) };
+  },
+  intercept: () => taskBlock('intercept'),
+  hold: () => taskBlock('hold'),
+  turn: () => choiceRow('Turn after one minute', [['left', 'Left'], ['right', 'Right']], 'turn'),
+  ident: () => {
+    const f = field('Ident', { allow: /[a-z]/i, maxLength: 3, mode: 'text' });
+    f.input.autocapitalize = 'characters';
+    return { el: f.row, groups: [], done: () => true, read: () => ({ ident: f.input.value }) };
+  },
+};
+
+// Focus the first part still unanswered (nothing picked, or an empty visible field), else Check answer.
+// Also used after a pause or the Rules dialog: Chrome blurs a hidden field, and the next digit must be typed.
+function focusNext() {
   if (session?.mode !== 'input' || session.answered || session.paused || $('quiz').hidden) return;
-  const field = session.free.choice && [$('fiInitial'), $('fiIntercept')].find((el) => !el.closest('label').hidden);
-  (field ?? $('fiChoices').querySelector('[aria-pressed=true]') ?? $('fiChoices').querySelector('button'))?.focus();
-}
-
-function pickChoice(value) {
-  if (session.answered || session.paused) return;
-  session.free.choice = value;
-  if (value !== 'either') session.free.pair = null;
-  $('fiHint').hidden = true;
-  syncFree();
-  const field = [$('fiInitial'), $('fiIntercept')].find((el) => !el.closest('label').hidden);
-  (field ?? $('fiPair').querySelector('button'))?.focus();
+  for (const el of $('fiRows').querySelectorAll('input, [role=group]')) {
+    if (el.closest('[hidden]')) continue;
+    if (el.matches('input') ? el.value === '' : !el.querySelector('[aria-pressed=true]')) {
+      (el.matches('input') ? el : el.querySelector('button')).focus();
+      return;
+    }
+  }
+  $('fiSubmit').focus();
 }
 
 function setupFree() {
-  session.free = { choice: null, pair: null };
-  $('fiInitial').value = '';
-  $('fiIntercept').value = '';
+  const rows = session.q.parts.map((p) => ROWS[p]());
+  const groups = rows.flatMap((r) => r.groups);
+  // Number keys outside the form pick in the first task's type group (or the first group at all).
+  session.free = { rows, groups, keyGroup: rows.find((r) => r.task)?.groups[0] ?? groups[0] ?? null };
+  $('fiRows').replaceChildren(...rows.map((r) => r.el));
   $('fiHint').hidden = true;
-  for (const el of $('freeInput').elements) el.disabled = false;
-  syncFree();
-  $('fiChoices').querySelector('button').focus();
+  $('fiSubmit').disabled = false;
+  focusNext();
 }
 
 function submitFree() {
   if (session.answered || session.paused) return;
-  const { choice, pair } = session.free;
-  if (!choice) { $('fiHint').hidden = false; return; }
-  const num = (id) => ($(id).value.trim() === '' ? NaN : Number($(id).value));
-  const q = session.q;
-  const input = q.result.kind === 'intercept'
-    ? { type: choice, initial: num('fiInitial'), intercept: num('fiIntercept') }
-    : { entry: choice, eitherPair: pair, initial: num('fiInitial') };
-  const { correct, mistake } = gradeFreeInput(q.result, input);
-  resolve(correct, mistake, null);
+  if (!session.free.rows.every((r) => r.done())) { $('fiHint').hidden = false; return; }
+  const g = gradeParts(session.q, Object.assign({}, ...session.free.rows.map((r) => r.read())));
+  resolve(g.correct, g.mistake, null, g.parts);
 }
 
 function answer(idx) {
@@ -350,12 +494,14 @@ function answer(idx) {
   resolve(idx === q.correctIndex, idx === null ? 'ran out of time' : q.options[idx].mistake, idx);
 }
 
-// Shared by multiple choice (idx = option, or null on timeout) and typed answers (idx = null).
-function resolve(correct, mistake, idx) {
+// Shared by multiple choice (idx = option, or null on timeout) and typed answers (idx = null, parts = gradeParts).
+function resolve(correct, mistake, idx, parts = null) {
   if (session.answered || session.paused) return;
   session.answered = true;
+  stopIdent();
   session.answeredAt = performance.now();
   session.timedOut = mistake === 'ran out of time';
+  $('fiHint').hidden = true; // an earlier "Answer every part." must not linger after a timeout
   $('pause').disabled = true;
   const q = session.q;
   const ms = Math.round(performance.now() - session.startedAt);
@@ -371,12 +517,15 @@ function resolve(correct, mistake, idx) {
   for (const el of $('freeInput').elements) el.disabled = true;
   const v = $('verdict');
   v.className = `verdict ${correct ? 'ok' : 'bad'}`;
-  const answerText = session.mode === 'input' && !correct ? ` — answer: ${q.options[q.correctIndex].text}` : '';
+  const shown = q.scenario.kind === 'morse' ? q.scenario.ident : q.options[q.correctIndex].text; // typed morse: the letters typed
+  const answerText = session.mode === 'input' && !correct ? ` — answer: ${shown}` : '';
   v.textContent = correct
     ? `✓ Correct (${(ms / 1000).toFixed(1)} s)`
     : mistake === 'ran out of time'
       ? `✗ Time is up${answerText}`
       : `✗ ${mistake} (${(ms / 1000).toFixed(1)} s)${answerText}`;
+  $('partsVerdict').hidden = !(parts && parts.length > 1);
+  if (parts) $('partsVerdict').textContent = parts.map((p) => `${PART_NAME[p.part]} ${p.correct ? '✓' : '✗'}`).join(' · ');
   // Redraw the instrument (or a compass rose in numbers mode) with the solution on it.
   drawSolution();
   renderToggles();
@@ -434,6 +583,7 @@ function renderSummary() {
 }
 
 function endSession() {
+  stopIdent();
   const { log, review } = session;
   session = null;
   const right = log.filter((l) => l.correct).length;
@@ -460,7 +610,7 @@ function endSession() {
   fillTable($('breakdown'), Object.entries(per).map(([k, v]) => [LABEL[k] ?? k, `${v.correct} / ${v.total}`]));
 
   const counts = {};
-  for (const l of log) if (!l.correct) { const m = l.mistake.replace(/\d+°/, 'N°'); counts[m] = (counts[m] ?? 0) + 1; }
+  for (const l of log) if (!l.correct) { const m = l.mistake.replace(/\d+°/, 'N°').replace(/^letter \d+ misheard.*/, 'letter misheard'); counts[m] = (counts[m] ?? 0) + 1; }
   const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
   $('topMistake').textContent = top ? `Most common mistake: ${top[0]} (×${top[1]})` : 'No mistakes 🎉';
 
@@ -478,13 +628,9 @@ function goNext() {
   nextQuestion();
 }
 $('next').addEventListener('click', goNext);
-for (const id of ['fiInitial', 'fiIntercept']) {
-  $(id).addEventListener('keydown', (e) => {
-    if (e.key.length === 1 && (session?.paused || !/[0-9]/.test(e.key)) && !(e.ctrlKey || e.metaKey || e.altKey)) e.preventDefault(); // digits only, nothing while paused
-  });
-}
+$('instrument').addEventListener('click', (e) => { if (e.target.closest('#playIdent')) playIdent(); });
 const disarmEnd = twoClick($('finish'), 'Confirm end?',
-  () => (session.log.length ? endSession() : (session = null, fillSetup(), show('setup'))),
+  () => (session.log.length ? endSession() : (stopIdent(), session = null, fillSetup(), show('setup'))),
   () => session.log.length > 0);
 twoClick($('clearMistakes'), 'Click again to confirm', () => { clearMistakes(data); save(data); fillSetup(); });
 twoClick($('resetStats'), 'Click again to confirm', () => { resetStats(data); save(data); fillSetup(); });
@@ -500,12 +646,12 @@ $('again').addEventListener('click', () => { fillSetup(); show('setup'); });
 $('refSectors').innerHTML = sectorDiagram('std') + sectorDiagram('nonstd'); // trusted SVG from our renderer
 $('rulesSetup').addEventListener('click', () => $('refDialog').showModal());
 // Opening the sheet mid-question pauses the timer (no-op when answered or untimed); resume with P.
-$('rulesQuiz').addEventListener('click', () => { setPaused(true); $('refDialog').showModal(); });
+$('rulesQuiz').addEventListener('click', () => { setPaused(true); stopIdent(); $('refDialog').showModal(); });
 let downOnBackdrop = false; // a drag that starts inside the sheet and ends on the backdrop must not close it
 $('refDialog').addEventListener('mousedown', (e) => { downOnBackdrop = e.target === $('refDialog'); });
 $('refDialog').addEventListener('click', (e) => { if (e.target === $('refDialog') && downOnBackdrop) $('refDialog').close(); });
 // Focus returns to the Rules button on close; on an answered question hand it to Next so Enter advances.
-$('refDialog').addEventListener('close', () => { if (session?.answered && !$('quiz').hidden) $('next').focus(); else refocusFree(); });
+$('refDialog').addEventListener('close', () => { if (session?.answered && !$('quiz').hidden) $('next').focus(); else focusNext(); });
 
 document.addEventListener('keydown', (e) => {
   if ($('refDialog').open) return;
@@ -519,13 +665,18 @@ document.addEventListener('keydown', (e) => {
   if (!session || $('quiz').hidden) return;
   if (e.target.matches('input, select, textarea')) {
     // P and the OBS bracket keys still work from inside a track field (it never accepts those characters).
-    const hot = e.target.matches('#fiInitial, #fiIntercept') && !(e.ctrlKey || e.metaKey || e.altKey)
+    const hot = e.target.matches('[data-digits]') && !(e.ctrlKey || e.metaKey || e.altKey)
       && (e.key === 'p' || e.key === 'P' || e.code === 'BracketLeft' || e.code === 'BracketRight');
     if (!hot) return;
   }
   if (e.key === ' ' && !e.target.closest('button, summary')) e.preventDefault(); // no page scroll
   if ((e.key === 'p' || e.key === 'P') && !(e.ctrlKey || e.metaKey || e.altKey)) { e.preventDefault(); setPaused(!session.paused); return; } // preventDefault: a refocus on resume must not also type the p
   if (session.paused) return;
+  if ((e.key === 'r' || e.key === 'R') && !(e.ctrlKey || e.metaKey || e.altKey) && session.q.scenario.kind === 'morse') {
+    e.preventDefault();
+    playIdent();
+    return;
+  }
   if (e.code === 'BracketLeft' || e.code === 'BracketRight') {
     e.preventDefault();
     turnObs((e.code === 'BracketRight' ? 1 : -1) * (e.shiftKey ? 10 : 1));
@@ -534,10 +685,12 @@ document.addEventListener('keydown', (e) => {
   if (!session.answered && /^[1-5]$/.test(e.key)) {
     const idx = Number(e.key) - 1;
     if (session.mode === 'input') {
-      const item = CHOICES[session.q.result.kind][idx];
+      const f = session.free;
+      const g = f.groups.find((x) => !x.box.hidden && x.box.contains(document.activeElement)) ?? f.keyGroup;
+      const item = g?.items[idx];
       if (item) {
         e.preventDefault(); // the focus jump must not also type this digit into the field
-        pickChoice(item[0]);
+        g.pick(item[0]);
       }
     } else if (idx < session.q.options.length) answer(idx);
   } else if (session.answered && (e.key === 'Enter' || e.key === ' ') && !e.target.closest('button, summary')) {

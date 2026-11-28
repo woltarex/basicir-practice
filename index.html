@@ -77,6 +77,10 @@
   .sheet { padding: 16px; } .sheet:focus { outline: none; }
   .sheet h2 { margin-top: 0; } .sheet h3 { font-size: 1rem; margin: 16px 0 4px; }
   table.ref th, table.ref td { text-align: left; padding: 4px 8px 4px 0; }
+  .free .part, .free .task { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin: 0 0 4px; }
+  .free .task { border-top: 1px solid var(--line); padding-top: 8px; }
+  .options.morse .opt span { font: 700 1.4rem/1.2 ui-monospace, monospace; white-space: pre; }
+  button.play { font-size: 1.2rem; padding: 24px 16px; margin: 24px 0; }
 </style>
 </head>
 <body>
@@ -110,6 +114,9 @@
     <fieldset><legend>Exercise</legend>
       <label><input type="checkbox" name="types" value="intercept"> Interception</label>
       <label><input type="checkbox" name="types" value="hold"> Holding</label>
+      <label><input type="checkbox" name="types" value="chain"> Interception → holding</label>
+      <label><input type="checkbox" name="types" value="radial"> Radial reading</label>
+      <label><input type="checkbox" name="types" value="morse"> Morse ident</label>
     </fieldset>
     <fieldset><legend>Display</legend>
       <label><input type="radio" name="display" value="numbers"> Numbers</label>
@@ -120,6 +127,12 @@
       <label><input type="checkbox" name="instruments" value="rmi"> RMI</label>
       <label><input type="checkbox" name="instruments" value="hsi"> HSI</label>
       <label><input type="checkbox" name="instruments" value="dicdi"> DI + CDI</label>
+      <label><input type="checkbox" name="instruments" value="vor"> VOR (CDI only)</label>
+    </fieldset>
+    <fieldset id="extrasSet"><legend>Exam-style extras</legend>
+      <label><input type="checkbox" name="extras" value="radial"> Ask actual radial</label>
+      <label><input type="checkbox" name="extras" value="flag"> Ask TO/FROM flag</label>
+      <label><input type="checkbox" name="extras" value="arrival"> Station arrival (time &amp; turn)</label>
     </fieldset>
     <fieldset id="cdiSet"><legend>HSI / CDI needle</legend>
       <label><input type="radio" name="cdiMode" value="centered"> Centred</label>
@@ -198,17 +211,13 @@
         <p class="prompt" id="prompt"></p>
         <div class="options" id="options"></div>
         <form id="freeInput" class="free" hidden autocomplete="off" novalidate>
-          <div class="tools seg" id="fiChoices" role="group" aria-label="Answer type"></div>
-          <div class="tools seg" id="fiPair" role="group" aria-label="Either pair" hidden></div>
-          <label id="fiInitialRow"><span id="fiInitialLabel">Initial track</span>
-            <input id="fiInitial" inputmode="numeric" pattern="[0-9]*" maxlength="3" size="4"></label>
-          <label id="fiInterceptRow"><span id="fiInterceptLabel">Interception track</span>
-            <input id="fiIntercept" inputmode="numeric" pattern="[0-9]*" maxlength="3" size="4"></label>
-          <p id="fiHint" class="muted" aria-live="polite" hidden>Pick a type first.</p>
+          <div id="fiRows"></div>
+          <p id="fiHint" class="muted" aria-live="polite" hidden>Answer every part.</p>
           <button type="submit" id="fiSubmit">Check answer</button>
         </form>
         <div id="feedback" hidden>
           <p class="verdict" id="verdict"></p>
+          <p class="muted" id="partsVerdict" hidden></p>
           <ol class="steps" id="steps"></ol>
           <button id="next">Next</button>
         </div>

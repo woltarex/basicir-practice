@@ -83,7 +83,7 @@ test('either-zone holding draws no single entry line', () => {
 test('overlay rotates with the card it is drawn on', () => {
   const rng = mulberry32(21);
   for (let i = 0; i < 300; i++) {
-    const s = makeScenario(rng, { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi'] }, String(i));
+    const s = makeScenario(rng, { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'] }, String(i));
     const q = buildQuestion(s, rng);
     const svg = renderInstrument(s, q.result);
     const cards = [...svg.matchAll(/id="(card|obs)" transform="rotate\((\d+) 100 100\)"/g)];
@@ -179,4 +179,25 @@ test('sectorDiagram does not reuse the live instrument ids', () => {
     const svg = sectorDiagram(turn);
     assert.ok(!svg.includes('id="card"') && !svg.includes('id="overlay"'));
   }
+});
+
+test('radial drill overlay: only your radial and the aircraft', () => {
+  const s = { id: 't', kind: 'radial', display: 'hsi', flag: 'TO', obs: 340, pos: 156, hdg: 330, asks: ['radial'] };
+  const { svg, legend } = overlay(s, solve(s), 0);
+  assert.equal(bearing(svg, 'you'), 156);
+  assert.ok(svg.includes('data-role="aircraft"'));
+  assert.ok(!svg.includes('data-role="required"'));
+  assert.deepEqual(legend.map((l) => l.text), ['You are on R-156 (orange dot)']);
+});
+
+test('chain overlay: hold for the intercepted track under the interception rays', () => {
+  const s = { id: 'c', kind: 'chain', display: 'hsi', flag: 'FROM', radial: 80, dir: 'inbound', pos: 125, phrasing: 'radial', dist: 6, hdg: 125, gs: 120, hold: { inbound: 37, turn: 'nonstd' } };
+  const { svg, legend } = overlay(s, solve(s), 125);
+  assert.equal(bearing(svg, 'required'), 80);
+  assert.equal(bearing(svg, 'initial'), 350);
+  assert.equal(bearing(svg, 'intercept'), 305);
+  assert.equal(bearing(svg, 'racetrack'), 217); // outbound of inbound 037
+  assert.equal(bearing(svg, 'entry'), 247);
+  assert.ok(svg.indexOf('data-role="racetrack"') < svg.indexOf('data-role="required"'));
+  assert.ok(legend.some((l) => l.text.startsWith('Required radial')) && legend.some((l) => l.text.startsWith('Holding')));
 });

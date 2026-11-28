@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { norm, sdiff, fmt, interception, interceptBand, interceptText, cdiReading, gradeFreeInput } from '../rules.js';
-import { holding, holdText, sectorOf } from '../rules.js';
+import { holding, holdText, sectorOf, gradeRadial, gradeFlag, mirrorRadial, timeToGo, turnAfterMinute, parseMinutes, gradeTime, gradeTurn, eitherZone } from '../rules.js';
 
 test('angle helpers', () => {
   assert.equal(norm(-10), 350);
@@ -228,4 +228,73 @@ test('gradeFreeInput: either zones need the right unordered pair', () => {
   assert.equal(graded(r, { entry: 'either', eitherPair: null }).mistake, 'wrong boundary');
   assert.match(graded(r, { entry: 'teardrop', initial: 150 }).mistake, /±5°/);
   assert.equal(graded(r, { entry: 'parallel', initial: 180 }).mistake, 'wrong sector');
+});
+
+test('gradeRadial: ±2° tolerance and each diagnosis (101302, 101322)', () => {
+  const cdi = { obs: 340, flag: 'TO', deflection: -4 }; // 101322: R-156
+  assert.equal(gradeRadial(156, 156, cdi), null);
+  assert.equal(gradeRadial(156, 158, cdi), null);
+  assert.equal(gradeRadial(156, 154, cdi), null);
+  assert.equal(gradeRadial(156, 159, cdi), 'radial off by 3°');
+  assert.equal(gradeRadial(156, 336, cdi), 'reciprocal radial (TO/FROM read backwards)');
+  assert.equal(gradeRadial(156, 164, cdi), 'deflection read on the wrong side');
+  assert.equal(gradeRadial(108, 92, { obs: 280, flag: 'TO', deflection: 8 }), 'deflection read on the wrong side'); // 101302
+  assert.equal(gradeRadial(245, 65, null), 'needle head read instead of tail (QDM ↔ QDR)'); // RMI
+  assert.equal(gradeRadial(5, 363, null), null);
+  assert.equal(gradeRadial(5, NaN, null), 'missing radial');
+  assert.equal(mirrorRadial({ obs: 280, flag: 'TO' }, 108), 92);
+  assert.equal(mirrorRadial({ obs: 90, flag: 'FROM' }, 95), 85);
+});
+
+test('gradeRadial: a pegged needle gets no wrong-side diagnosis', () => {
+  const cdi = { obs: 188, flag: 'TO', deflection: -88 };
+  assert.equal(mirrorRadial(cdi, 100), 276);
+  const got = gradeRadial(100, 276, cdi);
+  assert.equal(got, 'radial off by 176°');
+  assert.notEqual(got, 'deflection read on the wrong side');
+});
+
+test('gradeFlag', () => {
+  assert.equal(gradeFlag('TO', 'TO'), null);
+  assert.equal(gradeFlag('TO', 'FROM'), 'TO/FROM flag misread');
+  assert.equal(gradeFlag('TO', null), 'missing flag');
+});
+
+test('gradeRadial: a 1° needle has no wrong-side diagnosis; mirror-reciprocal and heading labels', () => {
+  const one = { obs: 99, flag: 'FROM', deflection: 1 }; // P 100, mirror 98 is inside ±2°
+  assert.equal(gradeRadial(100, 98, one), null);
+  const cdi = { obs: 340, flag: 'TO', deflection: -4 }; // R-156, mirror 164
+  assert.equal(gradeRadial(156, 344, cdi), 'reciprocal radial (TO/FROM read backwards), deflection read on the wrong side');
+  assert.equal(gradeRadial(156, 330, cdi, 330), 'heading read as the radial');
+  assert.equal(gradeRadial(156, 330, cdi), 'radial off by 174°');
+  assert.equal(gradeRadial(156, 164, cdi, 164), 'deflection read on the wrong side'); // another diagnosis wins
+});
+
+test('timeToGo and turnAfterMinute (all 4 entries × STD / Non-STD; 101216 / 101236)', () => {
+  assert.equal(timeToGo(2, 120), 1);
+  assert.equal(timeToGo(3, 180), 1);
+  for (const [entry, std, non] of [['direct', 'right', 'left'], ['special', 'right', 'left'], ['teardrop', 'right', 'left'], ['parallel', 'left', 'right']]) {
+    assert.equal(turnAfterMinute({ entry, turn: 'std' }), std);
+    assert.equal(turnAfterMinute({ entry, turn: 'nonstd' }), non);
+  }
+  const a = holding({ inbound: 294, turn: 'nonstd', trk: 65 }); // 101216
+  assert.deepEqual([a.entry, a.initial, turnAfterMinute(a)], ['parallel', 114, 'right']);
+  const b = holding({ inbound: 263, turn: 'std', trk: 65 }); // 101236
+  assert.deepEqual([b.entry, b.initial, turnAfterMinute(b)], ['teardrop', 53, 'right']);
+});
+
+test('parseMinutes, gradeTime, gradeTurn, eitherZone', () => {
+  for (const [t, v] of [['1', 1], ['1.0', 1], ['1,0', 1], ['1:00', 1], ['0:30', 0.5], [' 2.5 ', 2.5], ['.5', 0.5]]) assert.equal(parseMinutes(t), v, t);
+  for (const t of ['', 'a', '1:7', '1.2.3']) assert.ok(Number.isNaN(parseMinutes(t)), t);
+  assert.equal(gradeTime(1, 1.1), null);
+  assert.equal(gradeTime(1, 1.2), 'time off (distance ÷ GS × 60)');
+  assert.equal(gradeTime(1, 1 / 60), 'time in hours not minutes');
+  assert.equal(gradeTime(1, NaN), 'missing time');
+  assert.equal(gradeTime(0.5, 0), 'time off (distance ÷ GS × 60)');
+  assert.equal(gradeTurn('right', 'right', 'parallel'), null);
+  assert.equal(gradeTurn('right', 'left', 'teardrop'), 'turn direction mirrored');
+  assert.equal(gradeTurn('right', 'left', 'parallel'), 'turn direction mirrored — parallel turns back opposite to the holding direction');
+  assert.equal(gradeTurn('right', null, 'parallel'), 'missing turn');
+  assert.deepEqual(eitherZone(113).pair, ['special', 'teardrop']);
+  assert.equal(eitherZone(120), null);
 });

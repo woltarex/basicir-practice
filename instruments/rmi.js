@@ -1,5 +1,5 @@
 import { norm } from '../rules.js';
-import { card, bezel, lubber, svg } from './card.js';
+import { card, bezel, lubber, refMarks, svg } from './card.js';
 
 // hdg: aircraft heading (top of card). qdm: bearing to the station (needle head).
 export function rmi({ hdg, qdm, nav }, extra = '') {
@@ -9,5 +9,5 @@ export function rmi({ hdg, qdm, nav }, extra = '') {
     `<path d="M100 26 l-9 16 h18 z" fill="#f2d200"/>` +
     `<path d="M88 172 l12 -12 l12 12" fill="none" stroke="#f2d200" stroke-width="4"/>` +
     `<circle cx="100" cy="100" r="4" fill="#f2d200"/></g>`;
-  return svg(bezel(`RMI · ${nav === 'NDB' ? 'ADF' : 'VOR'}`) + card('card', hdg) + needle + extra + lubber, 'RMI');
+  return svg(bezel(`RMI · ${nav === 'NDB' ? 'ADF' : 'VOR'}`) + card('card', hdg) + refMarks + needle + extra + lubber, 'RMI');
 }
