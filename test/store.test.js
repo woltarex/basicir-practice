@@ -163,3 +163,31 @@ test('historyAverage weights sessions by questions answered', () => {
   assert.equal(a.acc, 0.9);
   assert.equal(a.avgMs, 1800);
 });
+
+test('v3 settings: new types, vor instrument and extras validate; unknown values dropped', () => {
+  const st = memory();
+  st.setItem('basicir.v2', JSON.stringify({ version: 2, settings: { types: ['chain', 'radial', 'morse', 'x'], instruments: ['vor', 'y'], extras: ['radial', 'flag', 'arrival', 'z'] } }));
+  const s = load(st).settings;
+  assert.deepEqual(s.types, ['chain', 'radial', 'morse']);
+  assert.deepEqual(s.instruments, ['vor']);
+  assert.deepEqual(s.extras, ['radial', 'flag', 'arrival']);
+  assert.deepEqual(defaults().settings.extras, []);
+});
+
+test('v3 mistakes: new kinds kept, asks cleaned (and dropped when empty), broken entries dropped', () => {
+  const st = memory();
+  st.setItem('basicir.v2', JSON.stringify({ version: 2, mistakes: [
+    { kind: 'radial', id: 'a', asks: ['radial', 'bogus'] },
+    { kind: 'chain', id: 'b' },
+    { kind: 'chain', id: 'c', hold: { inbound: 1, turn: 'std' }, asks: 'x' },
+    { kind: 'morse', id: 'd', ident: 'BVA' },
+    { kind: 'morse', id: 'e', ident: 'bv' },
+    { kind: 'hold', id: 'f' },
+  ] }));
+  assert.deepEqual(load(st).mistakes, [
+    { kind: 'radial', id: 'a', asks: ['radial'] },
+    { kind: 'chain', id: 'c', hold: { inbound: 1, turn: 'std' } },
+    { kind: 'morse', id: 'd', ident: 'BVA' },
+    { kind: 'hold', id: 'f' },
+  ]);
+});
