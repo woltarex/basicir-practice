@@ -159,6 +159,7 @@ export function setupError(s) {
   const f = filtersOf(s);
   if (s.types.length === 0) return 'Pick at least one exercise.';
   if (s.display !== 'numbers' && s.instruments.length === 0) return 'Pick at least one instrument, or switch to Numbers.';
+  if (s.types.length === 1 && s.types[0] === 'radial' && s.display === 'numbers') return 'Radial reading needs an instrument display.';
   if (s.types.includes('intercept')) {
     if (!f.bands.length) return 'Pick at least one interception band.';
     if (!f.dirs.length) return 'Pick inbound, outbound or both.';
@@ -181,7 +182,9 @@ export function eligibleKeys(settings) {
   const keys = settings.types.includes('intercept')
     ? ['correction', '45', '90/45', 'overstation'].filter((b) => f.bands.includes(b) && f.dirs.some((d) => bandsFor(d, [b]).length))
     : [];
-  return settings.types.includes('hold') ? [...keys, 'holding'] : keys;
+  if (settings.types.includes('hold')) keys.push('holding');
+  if (settings.types.includes('radial') && settings.display !== 'numbers') keys.push('radial');
+  return keys;
 }
 
 // How much to drill a stat key: unseen first, then by error rate and slowness; never below 0.5.
@@ -211,9 +214,9 @@ export function pickWeighted(rng, keys, stats) {
 }
 
 export function solve(s) {
-  return s.kind === 'intercept'
-    ? interception({ radial: s.radial, dir: s.dir, pos: s.pos })
-    : holding({ inbound: s.inbound, turn: s.turn, trk: s.trk });
+  if (s.kind === 'intercept') return interception({ radial: s.radial, dir: s.dir, pos: s.pos });
+  if (s.kind === 'radial') return { kind: 'radial', radial: norm(s.pos), steps: [] };
+  return holding({ inbound: s.inbound, turn: s.turn, trk: s.trk });
 }
 
 // ---------- question text ----------
@@ -387,6 +390,14 @@ function answerPool(s, r, t) {
     }
   }
   if (parts.includes('flag')) add({ flag: flipFlag(t.flag) }, READ_MISTAKES.flag, true);
+  if (s.kind === 'radial') {
+    const st = instrumentState(s);
+    if (s.display !== 'rmi' && st.deflection && Math.abs(st.deflection) <= 10) {
+      add({ radial: norm(mirrorRadial(st, st.P) + 180), flag: flipFlag(t.flag) }, `${READ_MISTAKES.reciprocal}, ${READ_MISTAKES.wrongSide}`);
+    }
+    const far = (x) => Math.abs(sdiff(x, t.radial)) > 5 && Math.abs(sdiff(x, t.radial + 180)) > 5;
+    if ((s.display === 'hsi' || s.display === 'rmi') && far(s.hdg)) add({ radial: s.hdg }, 'heading read as the radial');
+  }
   return pool;
 }
 
@@ -409,6 +420,12 @@ export function buildQuestion(s, rng) {
   const single = shuffle(rng, distinct.filter((o) => !o.part && !o.mistake.includes(',')));
   const multi = shuffle(rng, distinct.filter((o) => o.mistake.includes(',')));
   const distractors = [...lead.slice(0, 2), ...single, ...lead.slice(2), ...multi].slice(0, 4);
+  if (s.kind === 'radial') { // ±10° / ±20° (a wrong card label) when the misreads give fewer than four
+    for (const dx of [10, -10, 20, -20]) {
+      const text = answerText(s, { ...t, radial: norm(t.radial + dx) });
+      if (distractors.length < 4 && !seen.has(text)) { seen.add(text); distractors.push({ text, mistake: `radial off by ${Math.abs(dx)}°` }); }
+    }
+  }
   const options = shuffle(rng, [{ text: correctText, mistake: null }, ...distractors.map(({ text, mistake }) => ({ text, mistake }))]);
   return {
     scenario: s,

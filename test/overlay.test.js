@@ -180,3 +180,12 @@ test('sectorDiagram does not reuse the live instrument ids', () => {
     assert.ok(!svg.includes('id="card"') && !svg.includes('id="overlay"'));
   }
 });
+
+test('radial drill overlay: only your radial and the aircraft', () => {
+  const s = { id: 't', kind: 'radial', display: 'hsi', flag: 'TO', obs: 340, pos: 156, hdg: 330, asks: ['radial'] };
+  const { svg, legend } = overlay(s, solve(s), 0);
+  assert.equal(bearing(svg, 'you'), 156);
+  assert.ok(svg.includes('data-role="aircraft"'));
+  assert.ok(!svg.includes('data-role="required"'));
+  assert.deepEqual(legend.map((l) => l.text), ['You are on R-156 (orange dot)']);
+});

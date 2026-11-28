@@ -389,3 +389,33 @@ test('every v3 question: one correct, 4–5 distinct options, JSON round-trip, e
     }
   }
 });
+
+test('radial drill: never numbers, only the radial asked, R### options', () => {
+  const rng = mulberry32(95);
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], cdiMode: 'deflected' }, String(i)), rng);
+    assert.notEqual(q.scenario.display, 'numbers');
+    assert.deepEqual(q.parts, ['radial']);
+    assert.ok(q.prompt.endsWith('What is the actual radial?'));
+    assert.match(q.options[q.correctIndex].text, /^R\d{3}°$/);
+    assert.equal(q.statKey, 'radial');
+  }
+});
+
+test('101333 golden: R156 with R164 / R344 / R336 offered', () => {
+  const q = buildQuestion({ id: 'x', kind: 'radial', display: 'hsi', flag: 'TO', obs: 340, pos: 156, hdg: 330, asks: ['radial'] }, mulberry32(2));
+  assert.deepEqual(Object.fromEntries(q.options.map((o) => [o.text, o.mistake])), {
+    'R156°': null,
+    'R164°': 'deflection read on the wrong side',
+    'R336°': 'reciprocal radial (TO/FROM read backwards)',
+    'R344°': 'reciprocal radial (TO/FROM read backwards), deflection read on the wrong side',
+    'R330°': 'heading read as the radial',
+  });
+});
+
+test('radial: setupError and eligible keys', () => {
+  assert.equal(setupError({ types: ['radial'], display: 'numbers', instruments: ['rmi'] }), 'Radial reading needs an instrument display.');
+  assert.equal(setupError({ types: ['radial', 'hold'], display: 'numbers', instruments: ['rmi'] }), '');
+  assert.deepEqual(eligibleKeys({ types: ['radial'], display: 'numbers', instruments: ['rmi'] }), []);
+  assert.deepEqual(eligibleKeys({ types: ['radial'], display: 'mixed', instruments: ['rmi'] }), ['radial']);
+});

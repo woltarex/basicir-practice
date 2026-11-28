@@ -28,11 +28,23 @@ function ray(role, b, color, { r0 = 0, r1 = 64, arrow = true, dash = false, at =
     (arrow ? `<path d="${tip}" fill="${color}"/>` : '') + '</g>';
 }
 
+// Your radial P as a dashed ray, with the aircraft dot on it.
+const position = (P) => {
+  const [x, y] = pt(P, 50);
+  return [ray('you', P, COLORS.you, { r1: 80, arrow: false, dash: true }),
+    `<circle data-role="aircraft" cx="${x}" cy="${y}" r="5" fill="#f08a24" stroke="#000"/>`];
+};
+
+// Radial-reading drill: only where you are.
+const radialParts = (s) => ({
+  parts: position(s.pos),
+  legend: [{ color: COLORS.you, text: `You are on R-${fmt(s.pos)} (orange dot)` }],
+});
+
 function interceptParts(s, r) {
   const parts = [
     ray('required', s.radial, COLORS.required, { r1: 80, arrow: false }),
-    ray('you', s.pos, COLORS.you, { r1: 80, arrow: false, dash: true }),
-    (() => { const [x, y] = pt(s.pos, 50); return `<circle data-role="aircraft" cx="${x}" cy="${y}" r="5" fill="#f08a24" stroke="#000"/>`; })(),
+    ...position(s.pos),
   ];
   const legend = [
     { color: COLORS.required, text: `Required radial R-${fmt(s.radial)}` },
@@ -123,7 +135,8 @@ function holdParts(s, r, up) {
 
 // s: scenario, r: rule result, up: the bearing at the top of the card the overlay is drawn on.
 export function overlay(s, r, up) {
-  const { parts, legend } = r.kind === 'intercept' ? interceptParts(s, r) : holdParts(s, r, up);
+  const draw = { intercept: interceptParts, hold: holdParts, radial: radialParts };
+  const { parts, legend } = draw[r.kind](s, r, up);
   return { svg: `<g id="overlay" transform="rotate(${norm(-up)} 100 100)">${parts.join('')}</g>`, legend };
 }
 
