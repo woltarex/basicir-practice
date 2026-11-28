@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mulberry32, makeScenario, buildQuestion, solve, gradeParts, partsOf, promptText, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
-import { sdiff, interceptBand, holding, cdiReading } from '../rules.js';
+import { sdiff, interceptBand, holding, cdiReading, READ_MISTAKES } from '../rules.js';
 import { defaults } from '../store.js';
 
 const ALL = { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi'] };
@@ -541,4 +541,28 @@ test('chain questions with arrival never pair an Either hold with a turn directi
     const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
     for (const o of q.options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
   }
+});
+
+test('chain with no phrasing ticked is a setup error', () => {
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...defaults().settings.filters, phrasings: [] } }), 'Pick at least one phrasing (radial or QDM / QDR).');
+});
+
+test('outbound chain reading misreads that change the tracks stay over-station', () => {
+  const rng = mulberry32(92);
+  const settings = { types: ['chain'], display: 'instruments', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], cdiMode: 'deflected', extras: ['radial', 'arrival'], filters: { ...defaults().settings.filters, dirs: ['outbound'] } };
+  const reads = Object.values(READ_MISTAKES);
+  const tracks = (text) => text.replace(/^Actual radial: \d{3}°, /, '').replace(/, turn after 1 min: \w+$/, '');
+  let n = 0;
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    const correct = tracks(q.options[q.correctIndex].text);
+    for (const o of q.options) {
+      if (!reads.some((m) => o.mistake?.includes(m)) || tracks(o.text) === correct) continue;
+      n++;
+      assert.ok(tracks(o.text).split('; then ')[0].includes('Track to station'), o.text);
+    }
+  }
+  assert.ok(n > 0);
+  const s = { id: 'os-6', kind: 'chain', display: 'rmi', flag: 'TO', radial: 70, dir: 'outbound', pos: 285, phrasing: 'q', dist: 7.3, hdg: 151, gs: 90, hold: { inbound: 59, turn: 'nonstd' }, asks: ['radial', 'turn'] };
+  for (const o of buildQuestion(s, mulberry32(1)).options) assert.ok(!o.mistake || !/^Actual radial: 105°/.test(o.text) || tracks(o.text) === tracks(buildQuestion(s, mulberry32(1)).options.find((x) => x.mistake === null).text), o.text);
 });

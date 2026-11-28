@@ -201,6 +201,7 @@ export function setupError(s) {
   }
   if (s.types.includes('chain')) {
     if (!f.turns.length) return 'Pick STD, Non-STD or both.';
+    if (!f.phrasings.length) return 'Pick at least one phrasing (radial or QDM / QDR).';
     if (!f.dirs.some((d) => chainBands(d, f.bands).length)) return 'Chained questions need inbound or over-station interception.';
   }
   return '';
@@ -463,6 +464,7 @@ function answerPool(s, r, t) {
       try {
         const r2 = solve(atRadial(s, m.P));
         const h2 = holdOf(r2);
+        if (s.kind === 'chain' && s.dir === 'outbound' && r2.intercept.type !== 'overstation') continue; // an outbound chain stays over-station
         if (parts.includes('turn') && h2.kind === 'hold' && !h2.entry) continue; // an Either pair turns opposite ways: no single turn fits
         add({ radial: m.P, flag, task: taskText(r2), turn: h2.entry ? turnAfterMinute(h2) : t.turn }, m.mistake, true); // misread solved consistently
       } catch { /* the misread position is out of scope (inbound Δ > 70°) */ }
