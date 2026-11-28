@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { norm, sdiff, fmt, interception, interceptBand, interceptText, cdiReading, gradeFreeInput } from '../rules.js';
-import { holding, holdText, sectorOf } from '../rules.js';
+import { holding, holdText, sectorOf, gradeRadial, gradeFlag, mirrorRadial } from '../rules.js';
 
 test('angle helpers', () => {
   assert.equal(norm(-10), 350);
@@ -228,4 +228,26 @@ test('gradeFreeInput: either zones need the right unordered pair', () => {
   assert.equal(graded(r, { entry: 'either', eitherPair: null }).mistake, 'wrong boundary');
   assert.match(graded(r, { entry: 'teardrop', initial: 150 }).mistake, /±5°/);
   assert.equal(graded(r, { entry: 'parallel', initial: 180 }).mistake, 'wrong sector');
+});
+
+test('gradeRadial: ±2° tolerance and each diagnosis (101302, 101322)', () => {
+  const cdi = { obs: 340, flag: 'TO', deflection: -4 }; // 101322: R-156
+  assert.equal(gradeRadial(156, 156, cdi), null);
+  assert.equal(gradeRadial(156, 158, cdi), null);
+  assert.equal(gradeRadial(156, 154, cdi), null);
+  assert.equal(gradeRadial(156, 159, cdi), 'radial off by 3°');
+  assert.equal(gradeRadial(156, 336, cdi), 'reciprocal radial (TO/FROM read backwards)');
+  assert.equal(gradeRadial(156, 164, cdi), 'deflection read on the wrong side');
+  assert.equal(gradeRadial(108, 92, { obs: 280, flag: 'TO', deflection: 8 }), 'deflection read on the wrong side'); // 101302
+  assert.equal(gradeRadial(245, 65, null), 'needle head read instead of tail (QDM ↔ QDR)'); // RMI
+  assert.equal(gradeRadial(5, 363, null), null);
+  assert.equal(gradeRadial(5, NaN, null), 'missing radial');
+  assert.equal(mirrorRadial({ obs: 280, flag: 'TO' }, 108), 92);
+  assert.equal(mirrorRadial({ obs: 90, flag: 'FROM' }, 95), 85);
+});
+
+test('gradeFlag', () => {
+  assert.equal(gradeFlag('TO', 'TO'), null);
+  assert.equal(gradeFlag('TO', 'FROM'), 'TO/FROM flag misread');
+  assert.equal(gradeFlag('TO', null), 'missing flag');
 });
