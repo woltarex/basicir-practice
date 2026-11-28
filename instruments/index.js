@@ -9,6 +9,7 @@ import { overlay } from './overlay.js';
 // With a result: the same instrument with the solution drawn on it; numbers mode — or northUp — gets a
 // north-up compass rose with the solution instead.
 export function renderInstrument(s, result = null, { northUp = false } = {}) {
+  if (s.kind === 'morse') return ''; // audio question: the app draws the play button
   if (s.display === 'numbers' || (northUp && result)) {
     return result ? svg(bezel('SOLUTION') + card('card', 0) + overlay(s, result, 0).svg, 'Solution diagram') : '';
   }

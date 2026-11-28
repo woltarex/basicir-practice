@@ -6,6 +6,7 @@ import {
   eitherZone, timeToGo, turnAfterMinute, gradeTime, gradeTurn,
 } from './rules.js';
 import { defaults } from './store.js';
+import { nearLetters, codeText, gradeIdent } from './morse.js';
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -45,7 +46,7 @@ const filtersOf = (settings) => ({ ...DEFAULT_FILTERS, ...settings.filters });
 
 const CDI = ['hsi', 'dicdi', 'vor']; // displays with a course needle and a TO/FROM flag
 
-const KEY_KIND = { holding: 'hold', radial: 'radial', chain: 'chain' }; // other stat keys are interception bands
+const KEY_KIND = { holding: 'hold', radial: 'radial', chain: 'chain', morse: 'morse' }; // other stat keys are interception bands
 
 // Chains intercept inbound (correction / 45 / 90-45) or outbound over-station (decision), then hold.
 const chainBands = (dir, bands) => only(dir === 'inbound' ? INBOUND_BANDS : ['overstation'], bands);
@@ -121,6 +122,8 @@ function arrival(rng) {
   return { dist: Math.round((gs * t) / 6) / 10, gs };
 }
 
+const randomIdent = (rng) => Array.from({ length: 3 }, () => String.fromCharCode(65 + int(rng, 0, 25))).join('');
+
 // settings: { types, display, instruments, filters?, extras?, cdiMode? } — see store.js defaults().
 export function makeScenario(rng, settings, id, stats = null) {
   const f = filtersOf(settings);
@@ -128,6 +131,7 @@ export function makeScenario(rng, settings, id, stats = null) {
   // Adaptive: pick the stat key first (weighted toward weak spots), then build a scenario for it.
   const key = settings.adaptive && stats ? pickWeighted(rng, eligibleKeys(settings), stats) : null;
   const kind = key ? KEY_KIND[key] ?? 'intercept' : pick(rng, types);
+  if (kind === 'morse') return { id, kind, display: 'numbers', ident: randomIdent(rng) };
   const bands = key && !KEY_KIND[key] ? [key] : f.bands;
   // HSI, DI+CDI and VOR only show VOR holds, so NDB-only holds stay on the RMI or numbers.
   const vorOk = kind !== 'hold' || f.navs.includes('VOR');
@@ -216,6 +220,7 @@ export function eligibleKeys(settings) {
   if (settings.types.includes('hold')) keys.push('holding');
   if (settings.types.includes('chain') && f.dirs.some((d) => chainBands(d, f.bands).length)) keys.push('chain');
   if (settings.types.includes('radial') && settings.display !== 'numbers') keys.push('radial');
+  if (settings.types.includes('morse')) keys.push('morse');
   return keys;
 }
 
@@ -248,6 +253,9 @@ export function pickWeighted(rng, keys, stats) {
 export function solve(s) {
   if (s.kind === 'intercept') return interception({ radial: s.radial, dir: s.dir, pos: s.pos });
   if (s.kind === 'radial') return { kind: 'radial', radial: norm(s.pos), steps: [] };
+  if (s.kind === 'morse') {
+    return { kind: 'morse', ident: s.ident, steps: [`Ident ${s.ident}: ${[...s.ident].map((c) => `${c} ${codeText(c)}`).join(' · ')}`] };
+  }
   if (s.kind === 'hold') return holding({ inbound: s.inbound, turn: s.turn, trk: s.trk });
   // chain: once established the track to the fix is the inbound track; over-station it is QDM K.
   const intercept = interception({ radial: s.radial, dir: s.dir, pos: s.pos });
@@ -288,6 +296,7 @@ function interceptAsk(s) {
 export function promptText(s) {
   if (s.kind === 'intercept') return `${interceptAsk(s)} (No wind)`;
   if (s.kind === 'radial') return `${hdgNote(s).trim()} ${question(s, 'the', [])}?`.trim();
+  if (s.kind === 'morse') return 'Which morse code do you hear?';
   const turnWord = (t) => (t === 'std' ? 'STD' : 'Non-STD');
   if (s.kind === 'chain') {
     const join = s.dir === 'inbound' ? 'Once established inbound you are' : 'Over the station you are instead';
@@ -385,7 +394,17 @@ function chainPool(s, r) {
   return pool;
 }
 
-const TASK_PARTS = { intercept: ['intercept'], hold: ['hold'], radial: [], chain: ['intercept', 'hold'] };
+function morsePool(s) {
+  const pool = [];
+  [...s.ident].forEach((c, i) => {
+    for (const n of nearLetters(c)) {
+      pool.push({ text: codeText(s.ident.slice(0, i) + n + s.ident.slice(i + 1)), mistake: `letter ${i + 1} misheard (${n} for ${c})` });
+    }
+  });
+  return pool;
+}
+
+const TASK_PARTS = { intercept: ['intercept'], hold: ['hold'], radial: [], chain: ['intercept', 'hold'], morse: ['ident'] };
 
 // Answer parts in the order the exam asks them: readings and time to go, the task(s), turn after one minute.
 export function partsOf(s) {
@@ -414,6 +433,7 @@ function taskText(r) {
   if (r.kind === 'intercept') return interceptText(r);
   if (r.kind === 'hold') return holdText(r);
   if (r.kind === 'chain') return `${interceptText(r.intercept)}; then ${holdText(r.hold)}`;
+  if (r.kind === 'morse') return codeText(r.ident);
   return ''; // radial drill: no task
 }
 
@@ -450,7 +470,7 @@ function answerPool(s, r, t) {
   const base = { ...t, task: taskText(r) };
   const pool = [];
   const add = (over, mistake, part = false) => pool.push({ text: answerText(s, { ...base, ...over }), mistake, part });
-  const taskPool = { intercept: interceptPool, hold: holdPool, chain: chainPool }[s.kind];
+  const taskPool = { intercept: interceptPool, hold: holdPool, chain: chainPool, morse: morsePool }[s.kind];
   for (const o of taskPool ? taskPool(s, r) : []) {
     if (parts.includes('turn') && /(^|; then )Either /.test(o.text)) continue; // an Either pair turns opposite ways: no single turn fits
     if (parts.includes('radial') && o.mistake === READ_BACK) continue; // replaced by the consistent misreads below
@@ -531,7 +551,7 @@ export function buildQuestion(s, rng) {
 }
 
 // Typed answers, one value per part: { radial, flag, time, turn, intercept: { type, initial, intercept },
-// hold: { entry, eitherPair, initial } }. correct = every part right; mistake = the first failing part's label.
+// hold: { entry, eitherPair, initial }, ident }. correct = every part right; mistake = the first failing part's label.
 export function gradeParts(q, input) {
   const s = q.scenario;
   const r = q.result;
@@ -543,6 +563,7 @@ export function gradeParts(q, input) {
     time: () => gradeTime(t.time, input.time),
     turn: () => gradeTurn(t.turn, input.turn, holdOf(r).entry),
     hold: () => gradeFreeInput(holdOf(r), input.hold).mistake,
+    ident: () => gradeIdent(s.ident, input.ident),
   };
   const parts = q.parts.map((part) => {
     const mistake = grade[part]();

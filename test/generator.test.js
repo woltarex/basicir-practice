@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mulberry32, makeScenario, buildQuestion, solve, gradeParts, partsOf, promptText, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
 import { sdiff, interceptBand, holding, cdiReading, READ_MISTAKES } from '../rules.js';
 import { defaults } from '../store.js';
+import { MORSE, codeText } from '../morse.js';
+import { renderInstrument } from '../instruments/index.js';
 
 const ALL = { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi'] };
 
@@ -374,7 +376,7 @@ test('v2 prompts and option texts are unchanged without extras', () => {
 });
 
 // Each phase widens V3_SWEEP to include its own types and extras.
-const V3_SWEEP = { types: ['intercept', 'hold', 'radial', 'chain'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag', 'arrival'] };
+const V3_SWEEP = { types: ['intercept', 'hold', 'radial', 'chain', 'morse'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag', 'arrival'] };
 test('every v3 question: one correct, 4–5 distinct options, JSON round-trip, exact answer has no NaN', () => {
   for (const cdiMode of ['centered', 'deflected', 'interactive']) {
     const rng = mulberry32(70);
@@ -565,4 +567,23 @@ test('outbound chain reading misreads that change the tracks stay over-station',
   assert.ok(n > 0);
   const s = { id: 'os-6', kind: 'chain', display: 'rmi', flag: 'TO', radial: 70, dir: 'outbound', pos: 285, phrasing: 'q', dist: 7.3, hdg: 151, gs: 90, hold: { inbound: 59, turn: 'nonstd' }, asks: ['radial', 'turn'] };
   for (const o of buildQuestion(s, mulberry32(1)).options) assert.ok(!o.mistake || !/^Actual radial: 105°/.test(o.text) || tracks(o.text) === tracks(buildQuestion(s, mulberry32(1)).options.find((x) => x.mistake === null).text), o.text);
+});
+
+test('morse questions: 3-letter ident, 5 options each one letter off, nothing drawn', () => {
+  const rng = mulberry32(99);
+  for (let i = 0; i < 500; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['morse'], display: 'numbers', instruments: [] }, String(i)), rng);
+    assert.match(q.scenario.ident, /^[A-Z]{3}$/);
+    assert.equal(q.prompt, 'Which morse code do you hear?');
+    assert.equal(q.options.length, 5);
+    for (const o of q.options) {
+      const id = o.text.split('   ').map((g) => Object.keys(MORSE).find((k) => codeText(k) === g)).join('');
+      assert.equal([...id].filter((c, k) => c !== q.scenario.ident[k]).length, o.mistake ? 1 : 0);
+      if (o.mistake) assert.match(o.mistake, /^letter [123] misheard \([A-Z] for [A-Z]\)$/);
+    }
+    assert.equal(renderInstrument(q.scenario, q.result), '');
+    assert.equal(gradeParts(q, { ident: q.scenario.ident.toLowerCase() }).correct, true);
+    assert.equal(q.statKey, 'morse');
+  }
+  assert.deepEqual(eligibleKeys({ types: ['morse'], display: 'numbers', instruments: [] }), ['morse']);
 });

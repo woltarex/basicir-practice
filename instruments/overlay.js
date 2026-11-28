@@ -142,7 +142,7 @@ function chainParts(s, r, up) {
 
 // s: scenario, r: rule result, up: the bearing at the top of the card the overlay is drawn on.
 export function overlay(s, r, up) {
-  const draw = { intercept: interceptParts, hold: holdParts, radial: radialParts, chain: chainParts };
+  const draw = { intercept: interceptParts, hold: holdParts, radial: radialParts, chain: chainParts, morse: () => ({ parts: [], legend: [] }) };
   const { parts, legend } = draw[r.kind](s, r, up);
   return { svg: `<g id="overlay" transform="rotate(${norm(-up)} 100 100)">${parts.join('')}</g>`, legend };
 }
