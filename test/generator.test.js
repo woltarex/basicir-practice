@@ -374,7 +374,7 @@ test('v2 prompts and option texts are unchanged without extras', () => {
 });
 
 // Each phase widens V3_SWEEP to include its own types and extras.
-const V3_SWEEP = { types: ['intercept', 'hold', 'radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag'] };
+const V3_SWEEP = { types: ['intercept', 'hold', 'radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag', 'arrival'] };
 test('every v3 question: one correct, 4–5 distinct options, JSON round-trip, exact answer has no NaN', () => {
   for (const cdiMode of ['centered', 'deflected', 'interactive']) {
     const rng = mulberry32(70);
@@ -462,4 +462,31 @@ test('reading distractor regressions: 1° needle, padding next to the mirror, RE
   const q = buildQuestion(s, mulberry32(6));
   const flag = q.options[q.correctIndex].text.match(/flag: (TO|FROM)/)[1];
   for (const o of q.options.filter((o) => o.mistake && o.mistake.startsWith('TO/FROM (needle'))) assert.ok(!o.text.includes(`flag: ${flag}`));
+});
+
+test('101216 / 101236 golden: R-245, 1.0 min, parallel 114 right / teardrop 053 right', () => {
+  const base = { kind: 'hold', display: 'vor', flag: 'TO', trk: 65, nav: 'VOR', hdg: 65, asks: ['radial', 'time', 'turn'] };
+  for (const [s, text] of [
+    [{ ...base, id: 'a', inbound: 294, turn: 'nonstd', dist: 2, gs: 120 }, 'Actual radial: 245°, time to go: 1.0 min, Parallel, initial track 114°, turn after 1 min: right'],
+    [{ ...base, id: 'b', inbound: 263, turn: 'std', dist: 3, gs: 180 }, 'Actual radial: 245°, time to go: 1.0 min, Teardrop, initial track 053°, turn after 1 min: right'],
+  ]) {
+    const q = buildQuestion(s, mulberry32(1));
+    assert.equal(q.options[q.correctIndex].text, text);
+    assert.deepEqual(q.parts, ['radial', 'time', 'hold', 'turn']);
+    assert.match(q.prompt, /^You are \d\.0 NM from the station at the given radial, GS \d+ kt\. .*what is the direction of the turn\? \(No wind\)$/);
+    assert.equal(gradeParts(q, { radial: 245, time: 1, hold: { entry: q.result.entry, initial: q.result.initial }, turn: 'right' }).correct, true);
+    assert.equal(gradeParts(q, { radial: 245, time: 1, hold: { entry: q.result.entry, initial: q.result.initial }, turn: 'left' }).mistake.startsWith('turn direction mirrored'), true);
+  }
+});
+
+test('arrival questions never land in an either zone, even with boundaryFocus', () => {
+  const rng = mulberry32(80);
+  const settings = { types: ['hold'], display: 'mixed', instruments: ['rmi', 'vor'], extras: ['arrival'], filters: { ...defaults().settings.filters, boundaryFocus: true } };
+  for (let i = 0; i < 3000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    assert.equal(q.result.either, null);
+    assert.deepEqual(q.scenario.asks, ['time', 'turn']);
+    assert.ok([90, 120, 150, 180].includes(q.scenario.gs));
+    assert.equal(q.scenario.dist, Math.round(q.scenario.dist * 10) / 10); // 0.1 NM steps
+  }
 });

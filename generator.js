@@ -3,6 +3,7 @@ import {
   norm, sdiff, fmt, interception, interceptText, holding, holdText,
   ENTRIES, EITHER_PAIRS, entryInitial, cdiReading,
   mirrorRadial, READ_MISTAKES, readableNeedle, gradeRadial, gradeFlag, gradeFreeInput,
+  eitherZone, timeToGo, turnAfterMinute, gradeTime, gradeTurn,
 } from './rules.js';
 import { defaults } from './store.js';
 
@@ -54,6 +55,8 @@ function asksFor(settings, kind, display) {
   if (kind === 'radial' || (ex.includes('radial') && display !== 'numbers')) a.push('radial');
   // Interactive OBS: the flag follows the user's OBS, so it is never asked (decision).
   if (ex.includes('flag') && CDI.includes(display) && settings.cdiMode !== 'interactive') a.push('flag');
+  if (ex.includes('arrival') && kind === 'hold') a.push('time');
+  if (ex.includes('arrival') && (kind === 'hold' || kind === 'chain')) a.push('turn'); // chains: turn only (decision)
   return a;
 }
 
@@ -88,18 +91,31 @@ function interceptFields(rng, f, bandsOf, P) {
   };
 }
 
-// Holding angle d: ~20% (or ~80% with boundaryFocus) inside a ±5° either zone.
-const drawD = (rng, f) => (rng() < (f.boundaryFocus ? 0.8 : 0.2) ? pick(rng, [110, 180, 290]) + int(rng, -5, 5) : int(rng, 0, 359));
+// Holding angle d: ~20% (or ~80% with boundaryFocus) inside a ±5° either zone. Arrival questions are
+// never in one (either pairs turn different ways after one minute), so they redraw until clear.
+function drawD(rng, f, arrival) {
+  if (!arrival) return rng() < (f.boundaryFocus ? 0.8 : 0.2) ? pick(rng, [110, 180, 290]) + int(rng, -5, 5) : int(rng, 0, 359);
+  let d;
+  do d = int(rng, 0, 359); while (eitherZone(d));
+  return d;
+}
 
 // Holding fields. trk === null: v1 draw order (inbound first). Otherwise inbound is built around trk.
-function holdFields(rng, f, { trk = null } = {}) {
+function holdFields(rng, f, { trk = null, arrival = false } = {}) {
   const inbound0 = trk === null ? int(rng, 0, 359) : null;
   const turn = pick(rng, only(['std', 'nonstd'], f.turns));
   const sgn = turn === 'std' ? 1 : -1;
-  const d = drawD(rng, f);
+  const d = drawD(rng, f, arrival);
   return trk === null
     ? { inbound: inbound0, turn, trk: norm(inbound0 + sgn * d) }
     : { inbound: norm(trk - sgn * d), turn, trk };
+}
+
+// Station arrival: GS and a whole half-minute; dist is rounded to 0.1 NM and the answer recomputed from it.
+function arrival(rng) {
+  const gs = pick(rng, [90, 120, 150, 180]);
+  const t = int(rng, 1, 8) / 2;
+  return { dist: Math.round((gs * t) / 6) / 10, gs };
 }
 
 // settings: { types, display, instruments, filters?, extras?, cdiMode? } — see store.js defaults().
@@ -122,9 +138,10 @@ export function makeScenario(rng, settings, id, stats = null) {
   if (kind === 'radial') {
     Object.assign(s, { pos: P, hdg: int(rng, 0, 359) });
   } else if (kind === 'hold') {
-    Object.assign(s, holdFields(rng, f, { trk: P === null ? null : norm(P + 180) }));
+    Object.assign(s, holdFields(rng, f, { trk: P === null ? null : norm(P + 180), arrival: asks.includes('time') }));
     s.nav = display === 'rmi' || display === 'numbers' ? pick(rng, only(['NDB', 'VOR'], f.navs)) : 'VOR';
     s.hdg = s.trk;
+    if (asks.includes('time')) Object.assign(s, arrival(rng));
   } else {
     Object.assign(s, interceptFields(rng, f, (d) => bandsFor(d, bands), P));
   }
@@ -224,13 +241,15 @@ export function solve(s) {
 // The stand-alone VOR shows no heading, so its questions state it (spec §1).
 const hdgNote = (s) => (s.display === 'vor' ? ` Aircraft HDG is ${fmt(s.hdg)}°.` : '');
 
-const ASK_TEXT = { radial: 'actual radial', flag: 'TO/FROM flag' };
+const ASK_TEXT = { radial: 'actual radial', flag: 'TO/FROM flag', time: 'time to go' };
 const list = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 // "What is …" over the reading parts asked, then the task's own items. lead: the v2 article.
 function question(s, lead, task) {
   const read = (s.asks ?? []).filter((p) => p in ASK_TEXT).map((p) => ASK_TEXT[p]);
   return `What is ${read.length ? 'the' : lead} ${list([...read, ...task])}`;
 }
+
+const turnQ = (s) => ((s.asks ?? []).includes('turn') ? '; when one minute has elapsed after passing the station, what is the direction of the turn' : '');
 
 function interceptAsk(s) {
   const target = s.phrasing === 'q'
@@ -248,8 +267,9 @@ export function promptText(s) {
   if (s.kind === 'radial') return `${hdgNote(s).trim()} ${question(s, 'the', [])}?`.trim();
   const turnWord = (t) => (t === 'std' ? 'STD' : 'Non-STD');
   const where = s.display === 'numbers' ? ` Your track to the ${s.nav} is ${fmt(s.trk)}°.` : '';
-  return `You have to join a ${turnWord(s.turn)} holding over the ${s.nav}, inbound track ${fmt(s.inbound)}°.` +
-    `${where}${hdgNote(s)} ${question(s, 'your', ['entry type', 'initial track'])}? (No wind)`;
+  const near = s.gs ? `You are ${s.dist.toFixed(1)} NM from the station${s.display === 'numbers' ? '' : ' at the given radial'}, GS ${s.gs} kt. ` : '';
+  return `${near}You have to join a ${turnWord(s.turn)} holding over the ${s.nav}, inbound track ${fmt(s.inbound)}°.` +
+    `${where}${hdgNote(s)} ${question(s, 'your', ['entry type', 'initial track'])}${turnQ(s)}? (No wind)`;
 }
 
 // ---------- distractors ----------
@@ -333,10 +353,18 @@ export function partsOf(s) {
 const HDG_DISPLAYS = ['hsi', 'rmi']; // the heading is on the card, so "heading read as the radial" is a real slip
 const flipFlag = (f) => (f === 'TO' ? 'FROM' : 'TO');
 
-// Correct values of the non-task parts.
-function truth(s) {
-  const st = instrumentState(s);
-  return { radial: st.P, flag: st.flag };
+const holdOf = (r) => (r.kind === 'chain' ? r.hold : r);
+
+// Correct values of the non-task parts (undefined / null where a part does not apply).
+function truth(s, r) {
+  const st = s.kind === 'morse' ? null : instrumentState(s);
+  const h = holdOf(r);
+  return {
+    radial: st?.P,
+    flag: st?.flag,
+    time: s.kind === 'hold' && s.gs ? timeToGo(s.dist, s.gs) : null,
+    turn: h.kind === 'hold' && h.entry ? turnAfterMinute(h) : null,
+  };
 }
 
 function taskText(r) {
@@ -345,11 +373,15 @@ function taskText(r) {
   return ''; // radial drill: no task
 }
 
+const fmtMin = (x) => (x < 0.1 ? x.toFixed(2) : x.toFixed(1));
+
 // One option label, part by part. v2 questions: just the task text.
 function answerText(s, a) {
   return partsOf(s).map((p) => {
     if (p === 'radial') return s.kind === 'radial' ? `R${fmt(a.radial)}°` : `Actual radial: ${fmt(a.radial)}°`;
     if (p === 'flag') return `flag: ${a.flag}`;
+    if (p === 'time') return `time to go: ${fmtMin(a.time)} min`;
+    if (p === 'turn') return `turn after 1 min: ${a.turn}`;
     return a.task;
   }).join(', ');
 }
@@ -386,11 +418,17 @@ function answerPool(s, r, t) {
       if (s.kind === 'radial') continue;
       try {
         const r2 = solve(atRadial(s, m.P));
-        add({ radial: m.P, flag, task: taskText(r2) }, m.mistake, true); // misread solved consistently
+        const h2 = holdOf(r2);
+        add({ radial: m.P, flag, task: taskText(r2), turn: h2.entry ? turnAfterMinute(h2) : t.turn }, m.mistake, true); // misread solved consistently
       } catch { /* the misread position is out of scope (inbound Δ > 70°) */ }
     }
   }
   if (parts.includes('flag')) add({ flag: flipFlag(t.flag) }, READ_MISTAKES.flag, true);
+  if (parts.includes('time')) add({ time: t.time / 60 }, 'time in hours not minutes', true);
+  if (parts.includes('turn')) {
+    const other = t.turn === 'left' ? 'right' : 'left';
+    add({ turn: other }, gradeTurn(t.turn, other, holdOf(r).entry), true);
+  }
   if (s.kind === 'radial') {
     const st = instrumentState(s);
     if (s.display !== 'rmi' && readableNeedle(st)) {
@@ -445,7 +483,7 @@ export function buildQuestion(s, rng) {
   };
 }
 
-// Typed answers, one value per part: { radial, flag, intercept: { type, initial, intercept },
+// Typed answers, one value per part: { radial, flag, time, turn, intercept: { type, initial, intercept },
 // hold: { entry, eitherPair, initial } }. correct = every part right; mistake = the first failing part's label.
 export function gradeParts(q, input) {
   const s = q.scenario;
@@ -455,7 +493,9 @@ export function gradeParts(q, input) {
     radial: () => gradeRadial(t.radial, input.radial, s.display === 'rmi' ? null : instrumentState(s), HDG_DISPLAYS.includes(s.display) ? s.hdg : null),
     flag: () => gradeFlag(t.flag, input.flag),
     intercept: () => gradeFreeInput(r, input.intercept).mistake,
-    hold: () => gradeFreeInput(r, input.hold).mistake,
+    time: () => gradeTime(t.time, input.time),
+    turn: () => gradeTurn(t.turn, input.turn, holdOf(r).entry),
+    hold: () => gradeFreeInput(holdOf(r), input.hold).mistake,
   };
   const parts = q.parts.map((part) => {
     const mistake = grade[part]();
