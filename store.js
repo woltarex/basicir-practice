@@ -68,8 +68,8 @@ function validSettings(s, def) {
 
 function validMistake(m) {
   if (!(isObj(m) && TYPES.includes(m.kind) && typeof m.id === 'string')) return false;
-  if (m.kind === 'chain' && !isObj(m.hold)) return false;
-  if (m.kind === 'morse' && !/^[A-Z]{3}$/.test(m.ident)) return false;
+  if (m.kind === 'chain' && !(isObj(m.hold) && Number.isFinite(m.hold.inbound) && FILTER_VALUES.turns.includes(m.hold.turn))) return false;
+  if (m.kind === 'morse' && !(typeof m.ident === 'string' && /^[A-Z]{3}$/.test(m.ident))) return false;
   return true;
 }
 // asks keeps known values only and is dropped when empty, so v2 mistakes load byte-identical.

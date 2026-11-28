@@ -191,3 +191,14 @@ test('v3 mistakes: new kinds kept, asks cleaned (and dropped when empty), broken
     { kind: 'hold', id: 'f' },
   ]);
 });
+
+test('v3 mistakes: non-string morse ident and chain without usable hold are dropped', () => {
+  const st = memory();
+  st.setItem('basicir.v2', JSON.stringify({ version: 2, mistakes: [
+    { kind: 'morse', id: 'x', ident: ['BVA'] },
+    { kind: 'chain', id: 'y', hold: {} },
+    { kind: 'chain', id: 'z', hold: { inbound: 1, turn: 'weird' } },
+    { kind: 'chain', id: 'w', hold: { inbound: 1, turn: 'nonstd' } },
+  ] }));
+  assert.deepEqual(load(st).mistakes, [{ kind: 'chain', id: 'w', hold: { inbound: 1, turn: 'nonstd' } }]);
+});
