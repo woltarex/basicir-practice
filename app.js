@@ -1,7 +1,7 @@
-import { mulberry32, makeScenario, buildQuestion, emphasisParts, setupError, summarize, instrumentState } from './generator.js';
+import { mulberry32, makeScenario, buildQuestion, emphasisParts, setupError, summarize, instrumentState, gradeParts } from './generator.js';
 import { renderInstrument, overlay } from './instruments/index.js';
 import { sectorDiagram } from './instruments/overlay.js';
-import { norm, fmt, gradeFreeInput, EITHER_PAIRS } from './rules.js';
+import { norm, fmt, EITHER_PAIRS } from './rules.js';
 import { load, save, record, recordSession, clearMistakes, resetStats, historyAverage } from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -262,7 +262,7 @@ function setPaused(on) {
   $('qgrid').classList.toggle('paused', on);
   $('resume').hidden = !on;
   $('pause').textContent = on ? 'Resume' : 'Pause';
-  if (!on) { tick(); refocusFree(); }
+  if (!on) { tick(); focusNext(); }
 }
 
 const CHOICES = {
@@ -270,6 +270,7 @@ const CHOICES = {
   hold: [['direct', 'Direct'], ['special', 'Special direct'], ['teardrop', 'Teardrop'], ['parallel', 'Parallel'], ['either', 'Either …']],
 };
 const PAIR_NAME = { direct: 'Direct', special: 'Special direct', teardrop: 'Teardrop', parallel: 'Parallel' };
+const PART_NAME = { radial: 'Radial', flag: 'Flag', intercept: 'Interception', hold: 'Entry' };
 
 function segButtons(box, items, selected, onPick, keyed) {
   box.replaceChildren(...items.map(([value, text], i) => {
@@ -284,65 +285,128 @@ function segButtons(box, items, selected, onPick, keyed) {
   }));
 }
 
-// Show only the fields the chosen answer type needs, with the right labels.
-function syncFree() {
-  const { choice, pair } = session.free;
-  const kind = session.q.result.kind;
-  const intercept = kind === 'intercept';
-  const two = choice === '90/45' || choice === 'overstation';
-  segButtons($('fiChoices'), CHOICES[kind], choice, pickChoice, true);
-  $('fiPair').hidden = choice !== 'either';
-  if (choice === 'either') {
-    segButtons($('fiPair'), EITHER_PAIRS.map((p) => [p.join('|'), p.map((e) => PAIR_NAME[e]).join(' / ')]), pair?.join('|'),
-      (v) => { session.free.pair = v.split('|'); syncFree(); $('fiSubmit').focus(); }, false);
+// A segmented choice. Number keys pick inside the group that has focus (see keydown).
+function segGroup(label, items, onPick) {
+  const box = document.createElement('div');
+  box.className = 'tools seg';
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', label);
+  const g = { box, items, value: null };
+  g.render = () => segButtons(box, items, g.value, g.pick, true);
+  g.pick = (v) => {
+    if (session.answered || session.paused) return;
+    g.value = v;
+    $('fiHint').hidden = true;
+    g.render();
+    onPick(v);
+  };
+  g.render();
+  return g;
+}
+
+// A labelled text field that only takes the characters `allow` matches. Fields without letters get
+// data-digits: P and the OBS bracket keys keep working from inside them.
+function field(text, { allow = /[0-9]/, maxLength = 3, mode = 'numeric' } = {}) {
+  const row = document.createElement('label');
+  const span = document.createElement('span');
+  span.textContent = text;
+  const input = document.createElement('input');
+  input.inputMode = mode;
+  input.maxLength = maxLength;
+  input.size = maxLength + 1;
+  if (mode !== 'text') input.dataset.digits = '';
+  input.addEventListener('keydown', (e) => {
+    if (e.key.length === 1 && (session?.paused || !allow.test(e.key)) && !(e.ctrlKey || e.metaKey || e.altKey)) e.preventDefault();
+  });
+  row.append(span, input);
+  return { row, span, input };
+}
+const num = (input) => (input.value.trim() === '' ? NaN : Number(input.value));
+
+// A captioned choice row (flag, turn).
+function choiceRow(caption, items, key) {
+  const g = segGroup(caption, items, focusNext);
+  const el = document.createElement('div');
+  el.className = 'part';
+  const cap = document.createElement('span');
+  cap.textContent = caption;
+  el.append(cap, g.box);
+  return { el, groups: [g], done: () => g.value !== null, read: () => ({ [key]: g.value }) };
+}
+
+// The v2 answer block for one task: type / entry, the either pair, and the track fields it needs.
+function taskBlock(kind) {
+  const el = document.createElement('div');
+  el.className = 'task';
+  const initial = field('Initial track');
+  const intercept = field('Interception track');
+  const pair = segGroup('Either pair', EITHER_PAIRS.map((p) => [p.join('|'), p.map((e) => PAIR_NAME[e]).join(' / ')]), focusNext);
+  const type = segGroup(kind === 'intercept' ? 'Interception type' : 'Holding entry', CHOICES[kind], (v) => {
+    if (v !== 'either') pair.value = null;
+    sync();
+    focusNext();
+  });
+  function sync() {
+    const choice = type.value;
+    const two = choice === '90/45' || choice === 'overstation';
+    pair.box.hidden = choice !== 'either';
+    pair.render();
+    initial.row.hidden = kind === 'intercept' ? !two : choice === null || choice === 'either';
+    intercept.row.hidden = kind !== 'intercept' || choice === null;
+    initial.span.textContent = kind === 'intercept'
+      ? (choice === 'overstation' ? 'Track to station' : 'Initial track')
+      : (choice === 'special' ? 'Outbound track after 15 s' : 'Initial track');
+    intercept.span.textContent = two ? 'Interception track' : 'Track (initial = interception)';
   }
-  $('fiInitialRow').hidden = intercept ? !two : choice === null || choice === 'either';
-  $('fiInterceptRow').hidden = !intercept || choice === null;
-  $('fiInitialLabel').textContent = intercept
-    ? (choice === 'overstation' ? 'Track to station' : 'Initial track')
-    : (choice === 'special' ? 'Outbound track after 15 s' : 'Initial track');
-  $('fiInterceptLabel').textContent = two ? 'Interception track' : 'Track (initial = interception)';
+  el.append(type.box, pair.box, initial.row, intercept.row);
+  sync();
+  return {
+    el, task: true, groups: [type, pair],
+    done: () => type.value !== null,
+    read: () => (kind === 'intercept'
+      ? { intercept: { type: type.value, initial: num(initial.input), intercept: num(intercept.input) } }
+      : { hold: { entry: type.value, eitherPair: pair.value?.split('|') ?? null, initial: num(initial.input) } }),
+  };
 }
 
-// Chrome blurs a hidden field on pause and the Rules dialog returns focus to its button: put it back
-// so the next digit is typed into the field, not read as an answer-type key.
-function refocusFree() {
+// One row builder per answer part (generator.js partsOf), in the order the question asks.
+const ROWS = {
+  radial: () => { const f = field('Actual radial'); return { el: f.row, groups: [], done: () => true, read: () => ({ radial: num(f.input) }) }; },
+  flag: () => choiceRow('TO/FROM flag', [['TO', 'TO'], ['FROM', 'FROM']], 'flag'),
+  intercept: () => taskBlock('intercept'),
+  hold: () => taskBlock('hold'),
+};
+
+// Focus the first part still unanswered (nothing picked, or an empty visible field), else Check answer.
+// Also used after a pause or the Rules dialog: Chrome blurs a hidden field, and the next digit must be typed.
+function focusNext() {
   if (session?.mode !== 'input' || session.answered || session.paused || $('quiz').hidden) return;
-  const field = session.free.choice && [$('fiInitial'), $('fiIntercept')].find((el) => !el.closest('label').hidden);
-  (field ?? $('fiChoices').querySelector('[aria-pressed=true]') ?? $('fiChoices').querySelector('button'))?.focus();
-}
-
-function pickChoice(value) {
-  if (session.answered || session.paused) return;
-  session.free.choice = value;
-  if (value !== 'either') session.free.pair = null;
-  $('fiHint').hidden = true;
-  syncFree();
-  const field = [$('fiInitial'), $('fiIntercept')].find((el) => !el.closest('label').hidden);
-  (field ?? $('fiPair').querySelector('button'))?.focus();
+  for (const el of $('fiRows').querySelectorAll('input, [role=group]')) {
+    if (el.closest('[hidden]')) continue;
+    if (el.matches('input') ? el.value === '' : !el.querySelector('[aria-pressed=true]')) {
+      (el.matches('input') ? el : el.querySelector('button')).focus();
+      return;
+    }
+  }
+  $('fiSubmit').focus();
 }
 
 function setupFree() {
-  session.free = { choice: null, pair: null };
-  $('fiInitial').value = '';
-  $('fiIntercept').value = '';
+  const rows = session.q.parts.map((p) => ROWS[p]());
+  const groups = rows.flatMap((r) => r.groups);
+  // Number keys outside the form pick in the first task's type group (or the first group at all).
+  session.free = { rows, groups, keyGroup: rows.find((r) => r.task)?.groups[0] ?? groups[0] ?? null };
+  $('fiRows').replaceChildren(...rows.map((r) => r.el));
   $('fiHint').hidden = true;
-  for (const el of $('freeInput').elements) el.disabled = false;
-  syncFree();
-  $('fiChoices').querySelector('button').focus();
+  $('fiSubmit').disabled = false;
+  focusNext();
 }
 
 function submitFree() {
   if (session.answered || session.paused) return;
-  const { choice, pair } = session.free;
-  if (!choice) { $('fiHint').hidden = false; return; }
-  const num = (id) => ($(id).value.trim() === '' ? NaN : Number($(id).value));
-  const q = session.q;
-  const input = q.result.kind === 'intercept'
-    ? { type: choice, initial: num('fiInitial'), intercept: num('fiIntercept') }
-    : { entry: choice, eitherPair: pair, initial: num('fiInitial') };
-  const { correct, mistake } = gradeFreeInput(q.result, input);
-  resolve(correct, mistake, null);
+  if (!session.free.rows.every((r) => r.done())) { $('fiHint').hidden = false; return; }
+  const g = gradeParts(session.q, Object.assign({}, ...session.free.rows.map((r) => r.read())));
+  resolve(g.correct, g.mistake, null, g.parts);
 }
 
 function answer(idx) {
@@ -350,8 +414,8 @@ function answer(idx) {
   resolve(idx === q.correctIndex, idx === null ? 'ran out of time' : q.options[idx].mistake, idx);
 }
 
-// Shared by multiple choice (idx = option, or null on timeout) and typed answers (idx = null).
-function resolve(correct, mistake, idx) {
+// Shared by multiple choice (idx = option, or null on timeout) and typed answers (idx = null, parts = gradeParts).
+function resolve(correct, mistake, idx, parts = null) {
   if (session.answered || session.paused) return;
   session.answered = true;
   session.answeredAt = performance.now();
@@ -377,6 +441,8 @@ function resolve(correct, mistake, idx) {
     : mistake === 'ran out of time'
       ? `✗ Time is up${answerText}`
       : `✗ ${mistake} (${(ms / 1000).toFixed(1)} s)${answerText}`;
+  $('partsVerdict').hidden = !(parts && parts.length > 1);
+  if (parts) $('partsVerdict').textContent = parts.map((p) => `${PART_NAME[p.part]} ${p.correct ? '✓' : '✗'}`).join(' · ');
   // Redraw the instrument (or a compass rose in numbers mode) with the solution on it.
   drawSolution();
   renderToggles();
@@ -478,11 +544,6 @@ function goNext() {
   nextQuestion();
 }
 $('next').addEventListener('click', goNext);
-for (const id of ['fiInitial', 'fiIntercept']) {
-  $(id).addEventListener('keydown', (e) => {
-    if (e.key.length === 1 && (session?.paused || !/[0-9]/.test(e.key)) && !(e.ctrlKey || e.metaKey || e.altKey)) e.preventDefault(); // digits only, nothing while paused
-  });
-}
 const disarmEnd = twoClick($('finish'), 'Confirm end?',
   () => (session.log.length ? endSession() : (session = null, fillSetup(), show('setup'))),
   () => session.log.length > 0);
@@ -505,7 +566,7 @@ let downOnBackdrop = false; // a drag that starts inside the sheet and ends on t
 $('refDialog').addEventListener('mousedown', (e) => { downOnBackdrop = e.target === $('refDialog'); });
 $('refDialog').addEventListener('click', (e) => { if (e.target === $('refDialog') && downOnBackdrop) $('refDialog').close(); });
 // Focus returns to the Rules button on close; on an answered question hand it to Next so Enter advances.
-$('refDialog').addEventListener('close', () => { if (session?.answered && !$('quiz').hidden) $('next').focus(); else refocusFree(); });
+$('refDialog').addEventListener('close', () => { if (session?.answered && !$('quiz').hidden) $('next').focus(); else focusNext(); });
 
 document.addEventListener('keydown', (e) => {
   if ($('refDialog').open) return;
@@ -519,7 +580,7 @@ document.addEventListener('keydown', (e) => {
   if (!session || $('quiz').hidden) return;
   if (e.target.matches('input, select, textarea')) {
     // P and the OBS bracket keys still work from inside a track field (it never accepts those characters).
-    const hot = e.target.matches('#fiInitial, #fiIntercept') && !(e.ctrlKey || e.metaKey || e.altKey)
+    const hot = e.target.matches('[data-digits]') && !(e.ctrlKey || e.metaKey || e.altKey)
       && (e.key === 'p' || e.key === 'P' || e.code === 'BracketLeft' || e.code === 'BracketRight');
     if (!hot) return;
   }
@@ -534,10 +595,12 @@ document.addEventListener('keydown', (e) => {
   if (!session.answered && /^[1-5]$/.test(e.key)) {
     const idx = Number(e.key) - 1;
     if (session.mode === 'input') {
-      const item = CHOICES[session.q.result.kind][idx];
+      const f = session.free;
+      const g = f.groups.find((x) => !x.box.hidden && x.box.contains(document.activeElement)) ?? f.keyGroup;
+      const item = g?.items[idx];
       if (item) {
         e.preventDefault(); // the focus jump must not also type this digit into the field
-        pickChoice(item[0]);
+        g.pick(item[0]);
       }
     } else if (idx < session.q.options.length) answer(idx);
   } else if (session.answered && (e.key === 'Enter' || e.key === ' ') && !e.target.closest('button, summary')) {
