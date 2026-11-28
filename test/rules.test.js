@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { norm, sdiff, fmt, interception, interceptBand, interceptText, cdiReading, gradeFreeInput } from '../rules.js';
-import { holding, holdText, sectorOf, gradeRadial, gradeFlag, mirrorRadial } from '../rules.js';
+import { holding, holdText, sectorOf, gradeRadial, gradeFlag, mirrorRadial, timeToGo, turnAfterMinute, parseMinutes, gradeTime, gradeTurn, eitherZone } from '../rules.js';
 
 test('angle helpers', () => {
   assert.equal(norm(-10), 350);
@@ -268,4 +268,32 @@ test('gradeRadial: a 1° needle has no wrong-side diagnosis; mirror-reciprocal a
   assert.equal(gradeRadial(156, 330, cdi, 330), 'heading read as the radial');
   assert.equal(gradeRadial(156, 330, cdi), 'radial off by 174°');
   assert.equal(gradeRadial(156, 164, cdi, 164), 'deflection read on the wrong side'); // another diagnosis wins
+});
+
+test('timeToGo and turnAfterMinute (all 4 entries × STD / Non-STD; 101216 / 101236)', () => {
+  assert.equal(timeToGo(2, 120), 1);
+  assert.equal(timeToGo(3, 180), 1);
+  for (const [entry, std, non] of [['direct', 'right', 'left'], ['special', 'right', 'left'], ['teardrop', 'right', 'left'], ['parallel', 'left', 'right']]) {
+    assert.equal(turnAfterMinute({ entry, turn: 'std' }), std);
+    assert.equal(turnAfterMinute({ entry, turn: 'nonstd' }), non);
+  }
+  const a = holding({ inbound: 294, turn: 'nonstd', trk: 65 }); // 101216
+  assert.deepEqual([a.entry, a.initial, turnAfterMinute(a)], ['parallel', 114, 'right']);
+  const b = holding({ inbound: 263, turn: 'std', trk: 65 }); // 101236
+  assert.deepEqual([b.entry, b.initial, turnAfterMinute(b)], ['teardrop', 53, 'right']);
+});
+
+test('parseMinutes, gradeTime, gradeTurn, eitherZone', () => {
+  for (const [t, v] of [['1', 1], ['1.0', 1], ['1,0', 1], ['1:00', 1], ['0:30', 0.5], [' 2.5 ', 2.5], ['.5', 0.5]]) assert.equal(parseMinutes(t), v, t);
+  for (const t of ['', 'a', '1:7', '1.2.3']) assert.ok(Number.isNaN(parseMinutes(t)), t);
+  assert.equal(gradeTime(1, 1.1), null);
+  assert.equal(gradeTime(1, 1.2), 'time off (distance ÷ GS × 60)');
+  assert.equal(gradeTime(1, 1 / 60), 'time in hours not minutes');
+  assert.equal(gradeTime(1, NaN), 'missing time');
+  assert.equal(gradeTurn('right', 'right', 'parallel'), null);
+  assert.equal(gradeTurn('right', 'left', 'teardrop'), 'turn direction mirrored');
+  assert.equal(gradeTurn('right', 'left', 'parallel'), 'turn direction mirrored — parallel turns back opposite to the holding direction');
+  assert.equal(gradeTurn('right', null, 'parallel'), 'missing turn');
+  assert.deepEqual(eitherZone(113).pair, ['special', 'teardrop']);
+  assert.equal(eitherZone(120), null);
 });

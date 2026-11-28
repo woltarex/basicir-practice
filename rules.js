@@ -89,6 +89,8 @@ const EITHER = [
   { at: 290, pair: ['parallel', 'direct'] },
 ];
 export const EITHER_PAIRS = EITHER.map((e) => e.pair);
+// The ±5° either zone holding angle d falls in, or null.
+export const eitherZone = (d) => EITHER.find((e) => Math.abs(d - e.at) <= 5) ?? null;
 
 export function holdAngle({ inbound, turn, trk }) {
   return turn === 'std' ? norm(trk - inbound) : norm(inbound - trk);
@@ -122,7 +124,7 @@ export function holding({ inbound, turn, trk }) {
       : `d = inbound − track to fix = ${fmt(I)} − ${fmt(trk)} = ${d}° (mod 360)`,
     `Sectors: direct 0–70 & 290–360, special direct 70–110, teardrop 110–180, parallel 180–290`,
   ];
-  const zone = EITHER.find((e) => Math.abs(d - e.at) <= 5);
+  const zone = eitherZone(d);
   if (zone) {
     steps.push(`d is within ±5° of the ${zone.at}° boundary → either ${ENTRY_NAME[zone.pair[0]]} or ${ENTRY_NAME[zone.pair[1]]}`);
     return { kind: 'hold', entry: null, either: zone.pair, turn, initial: null, trk: norm(trk), outbound: O, steps };
@@ -258,4 +260,41 @@ export function gradeRadial(P, got, cdi, hdg = null) {
 export function gradeFlag(want, got) {
   if (!got) return 'missing flag';
   return got === want ? null : READ_MISTAKES.flag;
+}
+
+// ---------- station arrival (v3) ----------
+
+// Minutes to the station at ground speed gs (kt).
+export const timeToGo = (dist, gs) => (dist * 60) / gs;
+
+const otherTurn = (t) => (t === 'left' ? 'right' : 'left');
+
+// Turn after the first minute of the entry: parallel turns back to the holding side, against the
+// holding direction; every other entry turns with it (decision: direct and special direct too).
+export function turnAfterMinute({ entry, turn }) {
+  const withHold = turn === 'std' ? 'right' : 'left';
+  return entry === 'parallel' ? otherTurn(withHold) : withHold;
+}
+
+// '1', '1.0', '1,0' → 1; '1:30' → 1.5 (min:s). Anything else → NaN.
+export function parseMinutes(text) {
+  const t = String(text).trim().replace(',', '.');
+  const ms = t.match(/^(\d+):([0-5]\d)$/);
+  if (ms) return Number(ms[1]) + Number(ms[2]) / 60;
+  return /^(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : NaN;
+}
+
+export function gradeTime(want, got) {
+  if (!Number.isFinite(got)) return 'missing time';
+  if (Math.abs(got - want) <= 0.1 + 1e-9) return null;
+  if (Math.abs(got - want / 60) <= 0.01) return 'time in hours not minutes';
+  return 'time off (distance ÷ GS × 60)';
+}
+
+export function gradeTurn(want, got, entry) {
+  if (!got) return 'missing turn';
+  if (got === want) return null;
+  return entry === 'parallel'
+    ? 'turn direction mirrored — parallel turns back opposite to the holding direction'
+    : 'turn direction mirrored';
 }
