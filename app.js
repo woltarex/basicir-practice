@@ -1,7 +1,7 @@
 import { mulberry32, makeScenario, buildQuestion, emphasisParts, setupError, summarize, instrumentState, gradeParts } from './generator.js';
 import { renderInstrument, overlay } from './instruments/index.js';
 import { sectorDiagram } from './instruments/overlay.js';
-import { norm, fmt, EITHER_PAIRS } from './rules.js';
+import { norm, fmt, parseMinutes, EITHER_PAIRS } from './rules.js';
 import { load, save, record, recordSession, clearMistakes, resetStats, historyAverage } from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -272,7 +272,7 @@ const CHOICES = {
   hold: [['direct', 'Direct'], ['special', 'Special direct'], ['teardrop', 'Teardrop'], ['parallel', 'Parallel'], ['either', 'Either …']],
 };
 const PAIR_NAME = { direct: 'Direct', special: 'Special direct', teardrop: 'Teardrop', parallel: 'Parallel' };
-const PART_NAME = { radial: 'Radial', flag: 'Flag', intercept: 'Interception', hold: 'Entry' };
+const PART_NAME = { radial: 'Radial', flag: 'Flag', intercept: 'Interception', hold: 'Entry', time: 'Time', turn: 'Turn' };
 
 function segButtons(box, items, selected, onPick, keyed) {
   box.replaceChildren(...items.map(([value, text], i) => {
@@ -375,8 +375,13 @@ function taskBlock(kind) {
 const ROWS = {
   radial: () => { const f = field('Actual radial'); return { el: f.row, groups: [], done: () => true, read: () => ({ radial: num(f.input) }) }; },
   flag: () => choiceRow('TO/FROM flag', [['TO', 'TO'], ['FROM', 'FROM']], 'flag'),
+  time: () => {
+    const f = field('Time to go (min)', { allow: /[0-9.,:]/, maxLength: 5, mode: 'decimal' });
+    return { el: f.row, groups: [], done: () => true, read: () => ({ time: parseMinutes(f.input.value) }) };
+  },
   intercept: () => taskBlock('intercept'),
   hold: () => taskBlock('hold'),
+  turn: () => choiceRow('Turn after one minute', [['left', 'Left'], ['right', 'Right']], 'turn'),
 };
 
 // Focus the first part still unanswered (nothing picked, or an empty visible field), else Check answer.
