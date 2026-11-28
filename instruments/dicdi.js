@@ -11,7 +11,7 @@ const arcPt = (a) => {
 };
 
 // TO / FROM window on the right, inside radius 56 (far corners (148,84) and (148,105) → ~51) so it never covers
-// the card numerals, which start at radius 58, and right of the needle's full-scale sweep. One triangle shows in the window: up for TO, down for FROM;
+// the card numerals, which start at radius 58. The needle clears it up to ±8°; only a pegged full-scale needle clips its corner. One triangle shows in the window: up for TO, down for FROM;
 // OFF is a red striped window. Drawn before #cdi so the needle passes over it, never under.
 function flagWindow(flag) {
   const tri = { TO: 'M139 85 l-6 10 h12 z', FROM: 'M139 104 l-6 -10 h12 z' }[flag];
