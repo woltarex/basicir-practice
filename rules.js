@@ -287,7 +287,7 @@ export function parseMinutes(text) {
 export function gradeTime(want, got) {
   if (!Number.isFinite(got)) return 'missing time';
   if (Math.abs(got - want) <= 0.1 + 1e-9) return null;
-  if (Math.abs(got - want / 60) <= 0.01) return 'time in hours not minutes';
+  if (got > 0 && Math.abs(got - want / 60) <= 0.01) return 'time in hours not minutes';
   return 'time off (distance ÷ GS × 60)';
 }
 

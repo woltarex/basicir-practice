@@ -490,3 +490,14 @@ test('arrival questions never land in an either zone, even with boundaryFocus', 
     assert.equal(q.scenario.dist, Math.round(q.scenario.dist * 10) / 10); // 0.1 NM steps
   }
 });
+
+test('arrival options never pair an Either answer with a single turn direction', () => {
+  const rng = mulberry32(81);
+  const settings = { types: ['hold'], display: 'instruments', instruments: ['rmi', 'hsi'], cdiMode: 'deflected', extras: ['radial', 'arrival'], filters: { ...defaults().settings.filters, boundaryFocus: true } };
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    for (const o of q.options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
+  }
+  const s = { id: '4-123', kind: 'hold', display: 'rmi', flag: 'FROM', inbound: 95, turn: 'nonstd', trk: 100, nav: 'VOR', hdg: 100, dist: 10.5, gs: 180, asks: ['radial', 'time', 'turn'] };
+  for (const o of buildQuestion(s, mulberry32(1)).options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
+});

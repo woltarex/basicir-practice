@@ -290,6 +290,7 @@ test('parseMinutes, gradeTime, gradeTurn, eitherZone', () => {
   assert.equal(gradeTime(1, 1.2), 'time off (distance ÷ GS × 60)');
   assert.equal(gradeTime(1, 1 / 60), 'time in hours not minutes');
   assert.equal(gradeTime(1, NaN), 'missing time');
+  assert.equal(gradeTime(0.5, 0), 'time off (distance ÷ GS × 60)');
   assert.equal(gradeTurn('right', 'right', 'parallel'), null);
   assert.equal(gradeTurn('right', 'left', 'teardrop'), 'turn direction mirrored');
   assert.equal(gradeTurn('right', 'left', 'parallel'), 'turn direction mirrored — parallel turns back opposite to the holding direction');

@@ -408,6 +408,7 @@ function answerPool(s, r, t) {
   const add = (over, mistake, part = false) => pool.push({ text: answerText(s, { ...base, ...over }), mistake, part });
   const taskPool = { intercept: interceptPool, hold: holdPool }[s.kind];
   for (const o of taskPool ? taskPool(s, r) : []) {
+    if (parts.includes('turn') && o.text.startsWith('Either')) continue; // an Either pair turns opposite ways: no single turn fits
     if (parts.includes('radial') && o.mistake === READ_BACK) continue; // replaced by the consistent misreads below
     add({ task: o.text, ...(parts.includes('flag') && o.mistake === READ_BACK && { flag: flipFlag(t.flag) }) }, o.mistake);
   }
@@ -419,6 +420,7 @@ function answerPool(s, r, t) {
       try {
         const r2 = solve(atRadial(s, m.P));
         const h2 = holdOf(r2);
+        if (parts.includes('turn') && h2.kind === 'hold' && !h2.entry) continue; // an Either pair turns opposite ways: no single turn fits
         add({ radial: m.P, flag, task: taskText(r2), turn: h2.entry ? turnAfterMinute(h2) : t.turn }, m.mistake, true); // misread solved consistently
       } catch { /* the misread position is out of scope (inbound Δ > 70°) */ }
     }
