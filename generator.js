@@ -45,7 +45,10 @@ const filtersOf = (settings) => ({ ...DEFAULT_FILTERS, ...settings.filters });
 
 const CDI = ['hsi', 'dicdi', 'vor']; // displays with a course needle and a TO/FROM flag
 
-const KEY_KIND = { holding: 'hold', radial: 'radial' }; // other stat keys are interception bands
+const KEY_KIND = { holding: 'hold', radial: 'radial', chain: 'chain' }; // other stat keys are interception bands
+
+// Chains intercept inbound (correction / 45 / 90-45) or outbound over-station (decision), then hold.
+const chainBands = (dir, bands) => only(dir === 'inbound' ? INBOUND_BANDS : ['overstation'], bands);
 
 // Exam-style extra parts, in the order the reference questions ask them. Every eligible question asks
 // every ticked extra (decision). [] = a v2 question.
@@ -143,7 +146,13 @@ export function makeScenario(rng, settings, id, stats = null) {
     s.hdg = s.trk;
     if (asks.includes('time')) Object.assign(s, arrival(rng));
   } else {
-    Object.assign(s, interceptFields(rng, f, (d) => bandsFor(d, bands), P));
+    Object.assign(s, interceptFields(rng, f, (d) => (kind === 'chain' ? chainBands(d, bands) : bandsFor(d, bands)), P));
+    if (kind === 'chain') {
+      // Track to the fix: the inbound track once established, or QDM K for over-station.
+      const T = s.dir === 'inbound' ? norm(s.radial + 180) : norm(s.pos + 180);
+      const { inbound, turn } = holdFields(rng, f, { trk: T, arrival: asks.includes('turn') });
+      s.hold = { inbound, turn };
+    }
   }
   if (asks.length) s.asks = asks;
   if (P !== null) {
@@ -190,6 +199,10 @@ export function setupError(s) {
       return 'NDB holdings require RMI or Numbers display.';
     }
   }
+  if (s.types.includes('chain')) {
+    if (!f.turns.length) return 'Pick STD, Non-STD or both.';
+    if (!f.dirs.some((d) => chainBands(d, f.bands).length)) return 'Chained questions need inbound or over-station interception.';
+  }
   return '';
 }
 
@@ -200,6 +213,7 @@ export function eligibleKeys(settings) {
     ? ['correction', '45', '90/45', 'overstation'].filter((b) => f.bands.includes(b) && f.dirs.some((d) => bandsFor(d, [b]).length))
     : [];
   if (settings.types.includes('hold')) keys.push('holding');
+  if (settings.types.includes('chain') && f.dirs.some((d) => chainBands(d, f.bands).length)) keys.push('chain');
   if (settings.types.includes('radial') && settings.display !== 'numbers') keys.push('radial');
   return keys;
 }
@@ -233,7 +247,15 @@ export function pickWeighted(rng, keys, stats) {
 export function solve(s) {
   if (s.kind === 'intercept') return interception({ radial: s.radial, dir: s.dir, pos: s.pos });
   if (s.kind === 'radial') return { kind: 'radial', radial: norm(s.pos), steps: [] };
-  return holding({ inbound: s.inbound, turn: s.turn, trk: s.trk });
+  if (s.kind === 'hold') return holding({ inbound: s.inbound, turn: s.turn, trk: s.trk });
+  // chain: once established the track to the fix is the inbound track; over-station it is QDM K.
+  const intercept = interception({ radial: s.radial, dir: s.dir, pos: s.pos });
+  const trk = intercept.type === 'overstation' ? intercept.initial : intercept.track;
+  const hold = holding({ inbound: s.hold.inbound, turn: s.hold.turn, trk });
+  const how = intercept.type === 'overstation'
+    ? `Over the station: track to the fix = QDM ${fmt(trk)}°`
+    : `Established inbound: track to the fix = ${fmt(trk)}°`;
+  return { kind: 'chain', intercept, hold, steps: [...intercept.steps, how, ...hold.steps] };
 }
 
 // ---------- question text ----------
@@ -266,6 +288,11 @@ export function promptText(s) {
   if (s.kind === 'intercept') return `${interceptAsk(s)} (No wind)`;
   if (s.kind === 'radial') return `${hdgNote(s).trim()} ${question(s, 'the', [])}?`.trim();
   const turnWord = (t) => (t === 'std' ? 'STD' : 'Non-STD');
+  if (s.kind === 'chain') {
+    const join = s.dir === 'inbound' ? 'Once established inbound you are' : 'Over the station you are instead';
+    return `${interceptAsk(s)} ${join} required to join a ${turnWord(s.hold.turn)} holding, inbound TRK ${fmt(s.hold.inbound)}°. ` +
+      `What is the type of entry and initial track after passing the station${turnQ(s)}? (No wind)`;
+  }
   const where = s.display === 'numbers' ? ` Your track to the ${s.nav} is ${fmt(s.trk)}°.` : '';
   const near = s.gs ? `You are ${s.dist.toFixed(1)} NM from the station${s.display === 'numbers' ? '' : ' at the given radial'}, GS ${s.gs} kt. ` : '';
   return `${near}You have to join a ${turnWord(s.turn)} holding over the ${s.nav}, inbound track ${fmt(s.inbound)}°.` +
@@ -342,7 +369,22 @@ function holdPool(s, correct) {
   return pool;
 }
 
-const TASK_PARTS = { intercept: ['intercept'], hold: ['hold'], radial: [] };
+// A chain's options: errors in one half with the other half right, plus the hold solved from where you are now.
+function chainPool(s, r) {
+  const iText = interceptText(r.intercept);
+  const hText = holdText(r.hold);
+  const hs = { ...s.hold, trk: r.hold.trk, display: s.display };
+  const pool = [
+    ...interceptPool(s, r.intercept).map((o) => ({ text: `${o.text}; then ${hText}`, mistake: o.mistake })),
+    ...holdPool(hs, r.hold).filter((o) => o.mistake !== READ_BACK)
+      .map((o) => ({ text: `${iText}; then ${o.text}`, mistake: o.mistake })),
+  ];
+  const here = holding({ ...s.hold, trk: norm(s.pos + 180) });
+  pool.push({ text: `${iText}; then ${holdText(here)}`, mistake: 'holding solved from the present position — not the intercepted track' });
+  return pool;
+}
+
+const TASK_PARTS = { intercept: ['intercept'], hold: ['hold'], radial: [], chain: ['intercept', 'hold'] };
 
 // Answer parts in the order the exam asks them: readings and time to go, the task(s), turn after one minute.
 export function partsOf(s) {
@@ -370,14 +412,15 @@ function truth(s, r) {
 function taskText(r) {
   if (r.kind === 'intercept') return interceptText(r);
   if (r.kind === 'hold') return holdText(r);
+  if (r.kind === 'chain') return `${interceptText(r.intercept)}; then ${holdText(r.hold)}`;
   return ''; // radial drill: no task
 }
 
 const fmtMin = (x) => (x < 0.1 ? x.toFixed(2) : x.toFixed(1));
 
-// One option label, part by part. v2 questions: just the task text.
+// One option label, part by part. v2 questions: just the task text. A chain's two tasks are one text.
 function answerText(s, a) {
-  return partsOf(s).map((p) => {
+  return partsOf(s).filter((p) => !(p === 'hold' && s.kind === 'chain')).map((p) => {
     if (p === 'radial') return s.kind === 'radial' ? `R${fmt(a.radial)}°` : `Actual radial: ${fmt(a.radial)}°`;
     if (p === 'flag') return `flag: ${a.flag}`;
     if (p === 'time') return `time to go: ${fmtMin(a.time)} min`;
@@ -406,9 +449,9 @@ function answerPool(s, r, t) {
   const base = { ...t, task: taskText(r) };
   const pool = [];
   const add = (over, mistake, part = false) => pool.push({ text: answerText(s, { ...base, ...over }), mistake, part });
-  const taskPool = { intercept: interceptPool, hold: holdPool }[s.kind];
+  const taskPool = { intercept: interceptPool, hold: holdPool, chain: chainPool }[s.kind];
   for (const o of taskPool ? taskPool(s, r) : []) {
-    if (parts.includes('turn') && o.text.startsWith('Either')) continue; // an Either pair turns opposite ways: no single turn fits
+    if (parts.includes('turn') && /(^|; then )Either /.test(o.text)) continue; // an Either pair turns opposite ways: no single turn fits
     if (parts.includes('radial') && o.mistake === READ_BACK) continue; // replaced by the consistent misreads below
     add({ task: o.text, ...(parts.includes('flag') && o.mistake === READ_BACK && { flag: flipFlag(t.flag) }) }, o.mistake);
   }
@@ -494,7 +537,7 @@ export function gradeParts(q, input) {
   const grade = {
     radial: () => gradeRadial(t.radial, input.radial, s.display === 'rmi' ? null : instrumentState(s), HDG_DISPLAYS.includes(s.display) ? s.hdg : null),
     flag: () => gradeFlag(t.flag, input.flag),
-    intercept: () => gradeFreeInput(r, input.intercept).mistake,
+    intercept: () => gradeFreeInput(r.kind === 'chain' ? r.intercept : r, input.intercept).mistake,
     time: () => gradeTime(t.time, input.time),
     turn: () => gradeTurn(t.turn, input.turn, holdOf(r).entry),
     hold: () => gradeFreeInput(holdOf(r), input.hold).mistake,

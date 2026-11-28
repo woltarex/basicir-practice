@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mulberry32, makeScenario, buildQuestion, gradeParts, partsOf, promptText, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
+import { mulberry32, makeScenario, buildQuestion, solve, gradeParts, partsOf, promptText, BANDS, emphasisParts, readingSteps, instrumentState, setupError, statWeight, pickWeighted, eligibleKeys, summarize } from '../generator.js';
 import { sdiff, interceptBand, holding, cdiReading } from '../rules.js';
 import { defaults } from '../store.js';
 
@@ -374,7 +374,7 @@ test('v2 prompts and option texts are unchanged without extras', () => {
 });
 
 // Each phase widens V3_SWEEP to include its own types and extras.
-const V3_SWEEP = { types: ['intercept', 'hold', 'radial'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag', 'arrival'] };
+const V3_SWEEP = { types: ['intercept', 'hold', 'radial', 'chain'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'], extras: ['radial', 'flag', 'arrival'] };
 test('every v3 question: one correct, 4–5 distinct options, JSON round-trip, exact answer has no NaN', () => {
   for (const cdiMode of ['centered', 'deflected', 'interactive']) {
     const rng = mulberry32(70);
@@ -500,4 +500,45 @@ test('arrival options never pair an Either answer with a single turn direction',
   }
   const s = { id: '4-123', kind: 'hold', display: 'rmi', flag: 'FROM', inbound: 95, turn: 'nonstd', trk: 100, nav: 'VOR', hdg: 100, dist: 10.5, gs: 180, asks: ['radial', 'time', 'turn'] };
   for (const o of buildQuestion(s, mulberry32(1)).options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
+});
+
+test('101316 golden chain: R-080 inbound → 90/45 350 / 305, then Non-STD 037 teardrop 247', () => {
+  const s = { id: 'c', kind: 'chain', display: 'hsi', flag: 'FROM', radial: 80, dir: 'inbound', pos: 125, phrasing: 'radial', dist: 6, hdg: 125, gs: 120, hold: { inbound: 37, turn: 'nonstd' } };
+  const r = solve(s);
+  assert.deepEqual([r.intercept.type, r.intercept.initial, r.intercept.intercept, r.hold.trk, r.hold.entry, r.hold.initial], ['90/45', 350, 305, 260, 'teardrop', 247]);
+  assert.ok(r.steps.includes('Established inbound: track to the fix = 260°'));
+  const q = buildQuestion(s, mulberry32(1));
+  assert.deepEqual(q.parts, ['intercept', 'hold']);
+  assert.equal(q.options[q.correctIndex].text, '90°/45°, initial track 350°, interception track 305°; then Teardrop, initial track 247°');
+  assert.match(q.prompt, /Once established inbound you are required to join a Non-STD holding, inbound TRK 037°\. What is the type of entry and initial track after passing the station\? \(No wind\)$/);
+  assert.equal(allLeads(s).get('90°/45°, initial track 350°, interception track 305°; then Special direct, hold 305° for 15 s, then turn left to TRK 217°'),
+    'holding solved from the present position — not the intercepted track');
+  assert.equal(gradeParts(q, { intercept: { type: '90/45', initial: 350, intercept: 305 }, hold: { entry: 'teardrop', initial: 247 } }).correct, true);
+  assert.equal(q.statKey, 'chain');
+});
+
+test('chain over-station: track to the fix = QDM K; filters, setupError and keys', () => {
+  const s = { id: 'o', kind: 'chain', display: 'numbers', flag: 'TO', radial: 161, dir: 'outbound', pos: 77, phrasing: 'radial', dist: 6, hdg: 0, gs: 120, hold: { inbound: 300, turn: 'std' } };
+  assert.equal(solve(s).hold.trk, 257);
+  const f = defaults().settings.filters;
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...f, dirs: ['outbound'], bands: ['45'] } }), 'Chained questions need inbound or over-station interception.');
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...f, dirs: ['outbound'] } }), '');
+  assert.equal(setupError({ types: ['chain'], display: 'numbers', instruments: [], filters: { ...f, turns: [] } }), 'Pick STD, Non-STD or both.');
+  assert.deepEqual(eligibleKeys({ types: ['chain', 'radial'], display: 'mixed', instruments: ['rmi'] }), ['chain', 'radial']);
+  const rng = mulberry32(90);
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['chain'], display: 'mixed', instruments: ['rmi', 'hsi'], extras: ['arrival'] }, String(i)), rng);
+    assert.equal(q.scenario.dir === 'inbound', q.result.intercept.type !== 'overstation');
+    assert.equal(q.result.hold.either, null);
+    assert.deepEqual(q.scenario.asks, ['turn']);
+  }
+});
+
+test('chain questions with arrival never pair an Either hold with a turn direction', () => {
+  const rng = mulberry32(91);
+  const settings = { types: ['chain'], display: 'instruments', instruments: ['rmi', 'hsi'], cdiMode: 'deflected', extras: ['radial', 'arrival'], filters: { ...defaults().settings.filters, boundaryFocus: true } };
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, settings, String(i)), rng);
+    for (const o of q.options) assert.ok(!(o.text.includes('Either') && o.text.includes('turn after 1 min')), o.text);
+  }
 });
