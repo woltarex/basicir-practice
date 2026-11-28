@@ -83,7 +83,7 @@ test('either-zone holding draws no single entry line', () => {
 test('overlay rotates with the card it is drawn on', () => {
   const rng = mulberry32(21);
   for (let i = 0; i < 300; i++) {
-    const s = makeScenario(rng, { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi'] }, String(i));
+    const s = makeScenario(rng, { types: ['intercept', 'hold'], display: 'mixed', instruments: ['rmi', 'hsi', 'dicdi', 'vor'] }, String(i));
     const q = buildQuestion(s, rng);
     const svg = renderInstrument(s, q.result);
     const cards = [...svg.matchAll(/id="(card|obs)" transform="rotate\((\d+) 100 100\)"/g)];
