@@ -587,3 +587,21 @@ test('morse questions: 3-letter ident, 5 options each one letter off, nothing dr
   }
   assert.deepEqual(eligibleKeys({ types: ['morse'], display: 'numbers', instruments: [] }), ['morse']);
 });
+
+test('flag asked alone: the read-backwards option carries the flag label the typed grader gives', () => {
+  const s = { id: 'x329', kind: 'intercept', display: 'dicdi', flag: 'TO', radial: 26, dir: 'outbound', pos: 7, phrasing: 'q', dist: 6.8, hdg: 207, gs: 120, asks: ['flag'], obs: 189 };
+  const rng = mulberry32(1);
+  for (let i = 0; i < 50; i++) {
+    const q = buildQuestion(s, rng);
+    for (const o of q.options) assert.ok(!/read backwards/.test(o.mistake ?? ''), o.mistake);
+  }
+  for (let i = 0; i < 2000; i++) {
+    const q = buildQuestion(makeScenario(rng, { types: ['intercept', 'hold', 'chain'], display: 'instruments', instruments: ['hsi', 'dicdi', 'vor'], extras: ['flag'] }, String(i)), rng);
+    if (q.parts.includes('flag') && !q.parts.includes('radial')) for (const o of q.options) assert.ok(!/read backwards/.test(o.mistake ?? ''), o.mistake);
+  }
+});
+
+test('morse only needs no instrument', () => {
+  assert.equal(setupError({ types: ['morse'], display: 'instruments', instruments: [] }), '');
+  assert.match(setupError({ types: ['morse', 'hold'], display: 'instruments', instruments: [] }), /instrument/);
+});

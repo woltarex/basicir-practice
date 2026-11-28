@@ -2,7 +2,7 @@ import { mulberry32, makeScenario, buildQuestion, emphasisParts, setupError, sum
 import { renderInstrument, overlay } from './instruments/index.js';
 import { sectorDiagram } from './instruments/overlay.js';
 import { norm, fmt, parseMinutes, EITHER_PAIRS } from './rules.js';
-import { schedule, spokenCode } from './morse.js';
+import { schedule, spokenCode, codeText } from './morse.js';
 import { load, save, record, recordSession, clearMistakes, resetStats, historyAverage } from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -160,7 +160,9 @@ function nextQuestion() {
   session.q = q;
   // Reviewed interactive scenarios keep their stored OBS: give the control back if it is unreadable as stored.
   const st = s.obs != null ? instrumentState(s) : null;
-  const interactive = st != null && (data.settings.cdiMode === 'interactive' || st.flag === 'OFF' || Math.abs(st.deflection) > 10);
+  // An asked flag is graded as stored, so it never gets an OBS control that would change it (the generator never asks it interactively).
+  const interactive = st != null && !s.asks?.includes('flag') &&
+    (data.settings.cdiMode === 'interactive' || st.flag === 'OFF' || Math.abs(st.deflection) > 10);
   session.liveObs = interactive ? s.obs : null;
   $('obsBar').hidden = !interactive;
   if (interactive) $('obsValue').textContent = `OBS ${fmt(s.obs)}°`;
@@ -169,7 +171,7 @@ function nextQuestion() {
 
   $('progress').textContent = session.n ? `${session.i} / ${session.n}` : `#${session.i}`;
   const morse = s.kind === 'morse';
-  $('prompt').textContent = morse && !hasAudio() ? `Which morse code is ${s.ident}?` : q.prompt;
+  $('prompt').textContent = morse && !hasAudio() ? writtenIdent(s) : q.prompt;
   $('instrument').innerHTML = instrumentHtml();
   layout();
   $('feedback').hidden = true;
@@ -209,11 +211,14 @@ function instrumentHtml(result = null, opts = {}) {
 let audioFailed = false; // Web Audio threw or was refused once: write the ident out from then on
 const hasAudio = () => !audioFailed && typeof globalThis.AudioContext === 'function';
 
+// No audio: MC asks letters → code; typed asks code → letters (showing the letters would give the answer away).
+const writtenIdent = (s) => (session.mode === 'input' ? `Which ident is ${codeText(s.ident)}?` : `Which morse code is ${s.ident}?`);
+
 // Fall back to the written ident and drop the dead play button.
 function audioFallback(s) {
   audioFailed = true;
   if (session?.q.scenario !== s) return; // a refusal that arrives after the question moved on
-  $('prompt').textContent = `Which morse code is ${s.ident}?`;
+  $('prompt').textContent = writtenIdent(s);
   $('instrument').innerHTML = ''; // morse draws nothing else there
   layout();
 }
@@ -512,7 +517,8 @@ function resolve(correct, mistake, idx, parts = null) {
   for (const el of $('freeInput').elements) el.disabled = true;
   const v = $('verdict');
   v.className = `verdict ${correct ? 'ok' : 'bad'}`;
-  const answerText = session.mode === 'input' && !correct ? ` — answer: ${q.options[q.correctIndex].text}` : '';
+  const shown = q.scenario.kind === 'morse' ? q.scenario.ident : q.options[q.correctIndex].text; // typed morse: the letters typed
+  const answerText = session.mode === 'input' && !correct ? ` — answer: ${shown}` : '';
   v.textContent = correct
     ? `✓ Correct (${(ms / 1000).toFixed(1)} s)`
     : mistake === 'ran out of time'

@@ -188,7 +188,7 @@ function pickDisplay(rng, { display, instruments }) {
 export function setupError(s) {
   const f = filtersOf(s);
   if (s.types.length === 0) return 'Pick at least one exercise.';
-  if (s.display !== 'numbers' && s.instruments.length === 0) return 'Pick at least one instrument, or switch to Numbers.';
+  if (s.display !== 'numbers' && s.instruments.length === 0 && !s.types.every((t) => t === 'morse')) return 'Pick at least one instrument, or switch to Numbers.';
   if (s.types.length === 1 && s.types[0] === 'radial' && s.display === 'numbers') return 'Radial reading needs an instrument display.';
   if (s.types.includes('intercept')) {
     if (!f.bands.length) return 'Pick at least one interception band.';
@@ -474,7 +474,9 @@ function answerPool(s, r, t) {
   for (const o of taskPool ? taskPool(s, r) : []) {
     if (parts.includes('turn') && /(^|; then )Either /.test(o.text)) continue; // an Either pair turns opposite ways: no single turn fits
     if (parts.includes('radial') && o.mistake === READ_BACK) continue; // replaced by the consistent misreads below
-    add({ task: o.text, ...(parts.includes('flag') && o.mistake === READ_BACK && { flag: flipFlag(t.flag) }) }, o.mistake);
+    // Flag asked: read backwards = one consistent flag misread, so it takes the flag label the typed grader gives.
+    const backFlag = parts.includes('flag') && o.mistake === READ_BACK;
+    add({ task: o.text, ...(backFlag && { flag: flipFlag(t.flag) }) }, backFlag ? READ_MISTAKES.flag : o.mistake);
   }
   if (parts.includes('radial')) {
     for (const m of misreads(s)) {
