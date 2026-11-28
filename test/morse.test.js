@@ -26,4 +26,5 @@ test('codeText, spokenCode, gradeIdent', () => {
   assert.equal(gradeIdent('BVA', 'BFA'), 'letter 2 misheard (F for V)');
   assert.equal(gradeIdent('BVA', 'BV'), 'ident has 3 letters');
   assert.equal(gradeIdent('BVA', ''), 'missing ident');
+  assert.equal(gradeIdent('BVA', 'B,A'), 'ident has 3 letters');
 });

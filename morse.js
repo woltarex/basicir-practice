@@ -51,7 +51,7 @@ export function gradeIdent(want, got) {
   const g = String(got ?? '').trim().toUpperCase();
   if (!g) return 'missing ident';
   if (g === want) return null;
-  if (g.length !== want.length) return `ident has ${want.length} letters`;
+  if (g.length !== want.length || !/^[A-Z]+$/.test(g)) return `ident has ${want.length} letters`; // letters only: no stray comma in a label
   const i = [...want].findIndex((c, k) => c !== g[k]);
   return `letter ${i + 1} misheard (${g[i]} for ${want[i]})`;
 }
