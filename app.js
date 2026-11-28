@@ -422,6 +422,7 @@ function resolve(correct, mistake, idx, parts = null) {
   session.answered = true;
   session.answeredAt = performance.now();
   session.timedOut = mistake === 'ran out of time';
+  $('fiHint').hidden = true; // an earlier "Answer every part." must not linger after a timeout
   $('pause').disabled = true;
   const q = session.q;
   const ms = Math.round(performance.now() - session.startedAt);
