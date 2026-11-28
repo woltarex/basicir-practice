@@ -20,7 +20,13 @@ export const bezel = (label) =>
   `<circle cx="100" cy="100" r="96" fill="#111" stroke="#666" stroke-width="4"/>` +
   `<text x="2" y="11" font-size="10" font-weight="700" fill="#f08a24">${label}</text>`;
 
-export const lubber = `<path d="M100 6 l-6 -0 l6 10 l6 -10 z" fill="#f08a24"/>`;
+// Fixed (non-rotating) marks every 45° from the nose, outside the card ticks; the lubber marks 0°.
+export const refMarks = `<g id="ref45">` +
+  [45, 90, 135, 180, 225, 270, 315].map((a) =>
+    `<line x1="100" y1="5" x2="100" y2="16" stroke="#fff" stroke-width="2.5" transform="rotate(${a} 100 100)"/>`).join('') +
+  '</g>';
+
+export const lubber =`<path d="M100 6 l-6 -0 l6 10 l6 -10 z" fill="#f08a24"/>`;
 
 export const svg = (body, label) =>
   `<svg viewBox="0 0 200 200" class="instrument" role="img" aria-label="${label}" style="color:#eee">${body}</svg>`;

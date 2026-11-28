@@ -110,3 +110,14 @@ test('DI+CDI flag sits below the dot row, inside radius 56, and is drawn before 
   assert.ok(Math.hypot(Number(x) + Number(w) - 100, Number(y) + Number(h) - 100) <= 56);
   assert.ok(svg.indexOf('data-flag') < svg.indexOf('id="cdi"'));
 });
+
+test('RMI and DI: fixed 45° reference marks that do not turn with the card', () => {
+  const marks = (svg) => [...svg.match(/<g id="ref45">(.*?)<\/g>/)[1].matchAll(/rotate\((\d+) 100 100\)/g)].map((m) => Number(m[1]));
+  for (const display of ['rmi', 'dicdi']) {
+    for (const s of scenarios(display, 50)) {
+      const out = renderInstrument(s);
+      assert.deepEqual(marks(out), [45, 90, 135, 180, 225, 270, 315]);
+    }
+  }
+  assert.ok(!hsi({ hdg: 10, obs: 20, flag: 'TO' }).includes('ref45'));
+});

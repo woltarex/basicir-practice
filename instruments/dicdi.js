@@ -1,4 +1,4 @@
-import { card, bezel, lubber, svg } from './card.js';
+import { card, bezel, lubber, refMarks, svg } from './card.js';
 
 const FLAG_TEXT = { TO: 'TO ▲', FROM: 'FR ▼', OFF: 'OFF' };
 
@@ -7,7 +7,7 @@ const FLAG_TEXT = { TO: 'TO ▲', FROM: 'FR ▼', OFF: 'OFF' };
 export function dicdi({ hdg, obs, flag, deflection = 0 }, extra = '') {
   const dx = Math.max(-10, Math.min(10, deflection)) * 4;
   const plane = `<path d="M100 70 v60 M70 98 h60 M88 124 h24" stroke="#f08a24" stroke-width="5" fill="none" stroke-linecap="round"/>`;
-  const di = svg(bezel('HDG') + card('card', hdg) + plane + lubber, 'Heading indicator');
+  const di = svg(bezel('HDG') + card('card', hdg) + refMarks + plane + lubber, 'Heading indicator');
   const flagBox =
     // Below the dot row, inside radius ~56 (far corner 144,134 → 55.6) so it never covers the card numerals
     // (which start at radius 58). Drawn before #cdi so the needle passes over it, never under.
