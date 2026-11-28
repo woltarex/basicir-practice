@@ -189,3 +189,15 @@ test('radial drill overlay: only your radial and the aircraft', () => {
   assert.ok(!svg.includes('data-role="required"'));
   assert.deepEqual(legend.map((l) => l.text), ['You are on R-156 (orange dot)']);
 });
+
+test('chain overlay: hold for the intercepted track under the interception rays', () => {
+  const s = { id: 'c', kind: 'chain', display: 'hsi', flag: 'FROM', radial: 80, dir: 'inbound', pos: 125, phrasing: 'radial', dist: 6, hdg: 125, gs: 120, hold: { inbound: 37, turn: 'nonstd' } };
+  const { svg, legend } = overlay(s, solve(s), 125);
+  assert.equal(bearing(svg, 'required'), 80);
+  assert.equal(bearing(svg, 'initial'), 350);
+  assert.equal(bearing(svg, 'intercept'), 305);
+  assert.equal(bearing(svg, 'racetrack'), 217); // outbound of inbound 037
+  assert.equal(bearing(svg, 'entry'), 247);
+  assert.ok(svg.indexOf('data-role="racetrack"') < svg.indexOf('data-role="required"'));
+  assert.ok(legend.some((l) => l.text.startsWith('Required radial')) && legend.some((l) => l.text.startsWith('Holding')));
+});
