@@ -58,7 +58,10 @@ test('numbers mode renders nothing', () => {
   assert.equal(renderInstrument({ display: 'numbers' }), '');
 });
 
-const cdiDx = (svg) => Number(svg.match(/id="cdi"[^>]*transform="translate\((-?[\d.]+) 0\)"/)[1]);
+const cdiDx = (svg) => Number(svg.match(/id="cdi"[^>]*transform="translate\((-?[\d.]+) 0\)"/)[1]); // HSI bar
+// VOR / DI+CDI needle: the deflection it shows and its swing about the pivot.
+const cdiDev = (svg) => Number(svg.match(/id="cdi" data-deflection="(-?[\d.]+)"/)[1]);
+const cdiSwing = (svg) => Number(svg.match(/id="cdi"[^>]*transform="rotate\((-?[\d.]+) 100 30\)"/)[1]);
 function deflected(display, n = 500) {
   const rng = mulberry32(12);
   return Array.from({ length: n }, (_, i) => makeScenario(rng,
@@ -83,8 +86,9 @@ test('deflected DI+CDI: same reading on the VOR card', () => {
     const svg = renderInstrument(s);
     const st = instrumentState(s);
     const obs = norm(-rot(svg, 'obs'));
-    const dev = cdiDx(svg) / 4;
+    const dev = cdiDev(svg);
     assert.ok([2, 4, 6, 8].includes(Math.abs(dev)));
+    assert.ok(Math.abs(cdiSwing(svg) + dev * 2.4) < 0.01); // 4.8° of swing per 2° dot; + deflection swings the tip right
     assert.equal(flagOf(svg) === 'FROM' ? norm(obs - dev) : norm(obs + 180 + dev), st.P);
   }
 });
@@ -92,23 +96,25 @@ test('deflected DI+CDI: same reading on the VOR card', () => {
 test('needle is centred without a cdiMode, clamped at full scale, OFF flag drawn', () => {
   for (const s of scenarios('hsi', 50)) assert.equal(cdiDx(renderInstrument(s)), 0);
   assert.equal(cdiDx(hsi({ hdg: 0, obs: 0, flag: 'FROM', deflection: 25 })), 40);
-  assert.equal(cdiDx(dicdi({ hdg: 0, obs: 0, flag: 'FROM', deflection: -25 })), -40);
+  assert.equal(cdiDev(dicdi({ hdg: 0, obs: 0, flag: 'FROM', deflection: -25 })), -10);
+  assert.equal(cdiSwing(vor({ obs: 0, flag: 'FROM', deflection: 25 })), -24);
   assert.equal(flagOf(hsi({ hdg: 0, obs: 0, flag: 'OFF', deflection: 0 })), 'OFF');
-  assert.match(dicdi({ hdg: 0, obs: 0, flag: 'OFF', deflection: 0 }), />OFF</);
+  assert.equal(flagOf(dicdi({ hdg: 0, obs: 0, flag: 'OFF', deflection: 0 })), 'OFF');
 });
 
-test('DI+CDI has 5 dots per side at 2° per dot', () => {
-  const svg = dicdi({ hdg: 0, obs: 0, flag: 'TO', deflection: 0 });
-  const xs = [...svg.matchAll(/<circle cx="([\d.]+)" cy="100" r="2.5"/g)].map((m) => Number(m[1]) - 100);
-  assert.deepEqual(xs, [-40, -32, -24, -16, -8, 8, 16, 24, 32, 40]);
-});
-
-test('DI+CDI flag sits below the dot row, inside radius 56, and is drawn before the needle', () => {
-  const svg = dicdi({ hdg: 0, obs: 0, flag: 'FROM', deflection: 8 });
-  const [, x, y, w, h] = svg.match(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)"/);
-  assert.ok(Number(y) >= 106);
-  assert.ok(Math.hypot(Number(x) + Number(w) - 100, Number(y) + Number(h) - 100) <= 56);
-  assert.ok(svg.indexOf('data-flag') < svg.indexOf('id="cdi"'));
+test('CDI dots: 5 per side on an arc about the needle pivot, inside the card numerals', () => {
+  const svg = vor({ obs: 0, flag: 'TO', deflection: 0 });
+  const dots = [...svg.matchAll(/<circle class="dot" cx="([\d.]+)" cy="([\d.]+)"/g)].map((m) => [Number(m[1]), Number(m[2])]);
+  assert.equal(dots.length, 10);
+  for (const [x, y] of dots) {
+    assert.ok(Math.abs(Math.hypot(x - 100, y - 30) - 100) < 0.2, `dot ${x},${y} off the arc`);
+    assert.ok(Math.hypot(x - 100, y - 100) < 56, `dot ${x},${y} reaches the numerals`);
+  }
+  const xs = dots.map(([x]) => +(x - 100).toFixed(1));
+  assert.deepEqual(xs.slice(0, 5).map((x) => -x).reverse(), xs.slice(5)); // symmetric
+  // Full-scale needle tip lands on the last dot.
+  const a = (24 * Math.PI) / 180;
+  assert.ok(Math.abs(100 + 100 * Math.sin(a) - (100 + xs[9])) < 0.2);
 });
 
 test('RMI and DI: fixed 45° reference marks that do not turn with the card', () => {
@@ -137,13 +143,14 @@ test('VOR: stand-alone CDI equals the CDI half of DI+CDI; deflected like the HSI
   }
 });
 
-test('CDI flag: TO above the dot row, FR / OFF below it, all inside the card numerals', () => {
-  for (const [flag, above] of [['TO', true], ['FROM', false], ['OFF', false]]) {
+test('CDI flag window: ▲ for TO, ▼ for FR, red for OFF; inside the numerals, drawn under the needle', () => {
+  for (const [flag, tri] of [['TO', 'M139 85 l-6 10 h12 z'], ['FROM', 'M139 104 l-6 -10 h12 z'], ['OFF', null]]) {
     const svg = vor({ obs: 90, flag, deflection: 0 });
-    const y = Number(svg.match(/<rect x="110" y="(\d+)" width="34" height="18"/)[1]);
-    assert.equal(y + 18 <= 100, above, `${flag} rect y=${y}`);
-    const far = Math.hypot(144 - 100, (above ? y : y + 18) - 100);
-    assert.ok(far < 58, `${flag} corner at radius ${far}`);
+    assert.equal(flagOf(svg), flag);
+    if (tri) assert.ok(svg.includes(`d="${tri}"`), `${flag} triangle`);
+    else assert.ok(svg.includes('fill="#c0392b"'));
+    const [, x, y, w, h] = svg.match(/<g id="flag"[^>]*>.*?<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)"/).map(Number);
+    for (const cy of [y, y + h]) assert.ok(Math.hypot(x + w - 100, cy - 100) < 56, `${flag} corner inside the numerals`);
     assert.ok(svg.indexOf('id="flag"') < svg.indexOf('id="cdi"'), 'flag drawn under the needle');
   }
 });
