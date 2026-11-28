@@ -2,11 +2,12 @@ import { mulberry32, makeScenario, buildQuestion, emphasisParts, setupError, sum
 import { renderInstrument, overlay } from './instruments/index.js';
 import { sectorDiagram } from './instruments/overlay.js';
 import { norm, fmt, parseMinutes, EITHER_PAIRS } from './rules.js';
+import { schedule, spokenCode } from './morse.js';
 import { load, save, record, recordSession, clearMistakes, resetStats, historyAverage } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('setup');
-const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding', radial: 'Radial reading', chain: 'Interception → holding' };
+const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding', radial: 'Radial reading', chain: 'Interception → holding', morse: 'Morse ident' };
 
 function applyTheme() {
   const t = data.settings.theme;
@@ -118,6 +119,7 @@ function twoClick(btn, confirmText, action, needsConfirm = () => true) {
 function optionButton(o, idx) {
   const b = document.createElement('button');
   b.className = 'opt';
+  if (session.q.scenario.kind === 'morse') b.setAttribute('aria-label', `${idx + 1}: ${spokenCode(o.text)}`);
   const key = document.createElement('kbd');
   key.textContent = String(idx + 1);
   const label = document.createElement('span');
@@ -166,10 +168,12 @@ function nextQuestion() {
   session.i++;
 
   $('progress').textContent = session.n ? `${session.i} / ${session.n}` : `#${session.i}`;
-  $('prompt').textContent = q.prompt;
-  $('instrument').innerHTML = renderInstrument(liveScenario());
+  const morse = s.kind === 'morse';
+  $('prompt').textContent = morse && !hasAudio() ? `Which morse code is ${s.ident}?` : q.prompt;
+  $('instrument').innerHTML = instrumentHtml();
   layout();
   $('feedback').hidden = true;
+  $('options').classList.toggle('morse', morse);
   $('options').replaceChildren(...q.options.map(optionButton));
   const typed = session.mode === 'input';
   $('options').hidden = typed;
@@ -189,6 +193,56 @@ function nextQuestion() {
   $('pause').disabled = session.deadline === null;
   $('timebar').style.background = '';
   tick();
+  stopIdent();
+  if (morse) playIdent();
+}
+
+// The question's drawing: the instrument, or the play button for a morse ident.
+function instrumentHtml(result = null, opts = {}) {
+  const s = liveScenario();
+  if (s.kind === 'morse') return hasAudio() ? '<button id="playIdent" type="button" class="play">▶ Play ident (R)</button>' : '';
+  return renderInstrument(s, result, opts);
+}
+
+// ---------- morse audio ----------
+
+const hasAudio = () => typeof globalThis.AudioContext === 'function';
+let audio = null; // created on the first ident, always inside a click / key press (autoplay policy)
+let tone = null; // the oscillator playing now
+
+// One 1020 Hz sine per playback; 5 ms ramps on every tone so there are no clicks.
+function playIdent() {
+  const s = session?.q.scenario;
+  if (s?.kind !== 'morse' || session.paused || !hasAudio()) return;
+  stopIdent();
+  try {
+    audio ??= new AudioContext();
+    audio.resume();
+    const { tones, total } = schedule(s.ident, 7);
+    const t0 = audio.currentTime + 0.05;
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.frequency.value = 1020;
+    gain.gain.setValueAtTime(0, t0);
+    for (const { at, dur } of tones) {
+      gain.gain.setValueAtTime(0, t0 + at);
+      gain.gain.linearRampToValueAtTime(0.3, t0 + at + 0.005);
+      gain.gain.setValueAtTime(0.3, t0 + at + dur - 0.005);
+      gain.gain.linearRampToValueAtTime(0, t0 + at + dur);
+    }
+    osc.connect(gain).connect(audio.destination);
+    osc.start(t0);
+    osc.stop(t0 + total + 0.05);
+    tone = osc;
+  } catch {
+    // Web Audio failed: fall back to the written ident so the drill still works.
+    $('prompt').textContent = `Which morse code is ${s.ident}?`;
+  }
+}
+
+function stopIdent() {
+  try { tone?.stop(); } catch { /* already stopped */ }
+  tone = null;
 }
 
 // The scenario as currently shown: in interactive mode the user's OBS replaces the generated one.
@@ -203,13 +257,13 @@ function turnObs(delta) {
   session.liveObs = norm(session.liveObs + delta);
   $('obsValue').textContent = `OBS ${fmt(session.liveObs)}°`;
   if (session.answered) drawSolution();
-  else { $('instrument').innerHTML = renderInstrument(liveScenario()); layout(); }
+  else { $('instrument').innerHTML = instrumentHtml(); layout(); }
 }
 
 function drawSolution() {
   const q = session.q, v = session.view;
   const numbers = q.scenario.display === 'numbers'; // the rose is the only drawing there: overlay/frame choices do not apply
-  $('instrument').innerHTML = renderInstrument(liveScenario(), v.overlay || numbers ? q.result : null, { northUp: v.northUp });
+  $('instrument').innerHTML = instrumentHtml(v.overlay || numbers ? q.result : null, { northUp: v.northUp });
   $('legend').hidden = !v.overlay && !numbers;
   $('obsBar').hidden = session.liveObs == null || (session.answered && v.northUp && v.overlay); // north-up frame: OBS no longer changes the drawing
   layout();
@@ -264,7 +318,7 @@ function setPaused(on) {
   $('qgrid').classList.toggle('paused', on);
   $('resume').hidden = !on;
   $('pause').textContent = on ? 'Resume' : 'Pause';
-  if (!on) { tick(); focusNext(); }
+  if (on) stopIdent(); else { tick(); focusNext(); playIdent(); }
 }
 
 const CHOICES = {
@@ -272,7 +326,7 @@ const CHOICES = {
   hold: [['direct', 'Direct'], ['special', 'Special direct'], ['teardrop', 'Teardrop'], ['parallel', 'Parallel'], ['either', 'Either …']],
 };
 const PAIR_NAME = { direct: 'Direct', special: 'Special direct', teardrop: 'Teardrop', parallel: 'Parallel' };
-const PART_NAME = { radial: 'Radial', flag: 'Flag', intercept: 'Interception', hold: 'Entry', time: 'Time', turn: 'Turn' };
+const PART_NAME = { radial: 'Radial', flag: 'Flag', intercept: 'Interception', hold: 'Entry', time: 'Time', turn: 'Turn', ident: 'Ident' };
 
 function segButtons(box, items, selected, onPick, keyed) {
   box.replaceChildren(...items.map(([value, text], i) => {
@@ -382,6 +436,11 @@ const ROWS = {
   intercept: () => taskBlock('intercept'),
   hold: () => taskBlock('hold'),
   turn: () => choiceRow('Turn after one minute', [['left', 'Left'], ['right', 'Right']], 'turn'),
+  ident: () => {
+    const f = field('Ident', { allow: /[a-z]/i, maxLength: 3, mode: 'text' });
+    f.input.autocapitalize = 'characters';
+    return { el: f.row, groups: [], done: () => true, read: () => ({ ident: f.input.value }) };
+  },
 };
 
 // Focus the first part still unanswered (nothing picked, or an empty visible field), else Check answer.
@@ -425,6 +484,7 @@ function answer(idx) {
 function resolve(correct, mistake, idx, parts = null) {
   if (session.answered || session.paused) return;
   session.answered = true;
+  stopIdent();
   session.answeredAt = performance.now();
   session.timedOut = mistake === 'ran out of time';
   $('fiHint').hidden = true; // an earlier "Answer every part." must not linger after a timeout
@@ -508,6 +568,7 @@ function renderSummary() {
 }
 
 function endSession() {
+  stopIdent();
   const { log, review } = session;
   session = null;
   const right = log.filter((l) => l.correct).length;
@@ -534,7 +595,7 @@ function endSession() {
   fillTable($('breakdown'), Object.entries(per).map(([k, v]) => [LABEL[k] ?? k, `${v.correct} / ${v.total}`]));
 
   const counts = {};
-  for (const l of log) if (!l.correct) { const m = l.mistake.replace(/\d+°/, 'N°'); counts[m] = (counts[m] ?? 0) + 1; }
+  for (const l of log) if (!l.correct) { const m = l.mistake.replace(/\d+°/, 'N°').replace(/^letter \d+ misheard.*/, 'letter misheard'); counts[m] = (counts[m] ?? 0) + 1; }
   const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
   $('topMistake').textContent = top ? `Most common mistake: ${top[0]} (×${top[1]})` : 'No mistakes 🎉';
 
@@ -552,8 +613,9 @@ function goNext() {
   nextQuestion();
 }
 $('next').addEventListener('click', goNext);
+$('instrument').addEventListener('click', (e) => { if (e.target.closest('#playIdent')) playIdent(); });
 const disarmEnd = twoClick($('finish'), 'Confirm end?',
-  () => (session.log.length ? endSession() : (session = null, fillSetup(), show('setup'))),
+  () => (session.log.length ? endSession() : (stopIdent(), session = null, fillSetup(), show('setup'))),
   () => session.log.length > 0);
 twoClick($('clearMistakes'), 'Click again to confirm', () => { clearMistakes(data); save(data); fillSetup(); });
 twoClick($('resetStats'), 'Click again to confirm', () => { resetStats(data); save(data); fillSetup(); });
@@ -569,7 +631,7 @@ $('again').addEventListener('click', () => { fillSetup(); show('setup'); });
 $('refSectors').innerHTML = sectorDiagram('std') + sectorDiagram('nonstd'); // trusted SVG from our renderer
 $('rulesSetup').addEventListener('click', () => $('refDialog').showModal());
 // Opening the sheet mid-question pauses the timer (no-op when answered or untimed); resume with P.
-$('rulesQuiz').addEventListener('click', () => { setPaused(true); $('refDialog').showModal(); });
+$('rulesQuiz').addEventListener('click', () => { setPaused(true); stopIdent(); $('refDialog').showModal(); });
 let downOnBackdrop = false; // a drag that starts inside the sheet and ends on the backdrop must not close it
 $('refDialog').addEventListener('mousedown', (e) => { downOnBackdrop = e.target === $('refDialog'); });
 $('refDialog').addEventListener('click', (e) => { if (e.target === $('refDialog') && downOnBackdrop) $('refDialog').close(); });
@@ -595,6 +657,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key === ' ' && !e.target.closest('button, summary')) e.preventDefault(); // no page scroll
   if ((e.key === 'p' || e.key === 'P') && !(e.ctrlKey || e.metaKey || e.altKey)) { e.preventDefault(); setPaused(!session.paused); return; } // preventDefault: a refocus on resume must not also type the p
   if (session.paused) return;
+  if ((e.key === 'r' || e.key === 'R') && !(e.ctrlKey || e.metaKey || e.altKey) && session.q.scenario.kind === 'morse') {
+    e.preventDefault();
+    playIdent();
+    return;
+  }
   if (e.code === 'BracketLeft' || e.code === 'BracketRight') {
     e.preventDefault();
     turnObs((e.code === 'BracketRight' ? 1 : -1) * (e.shiftKey ? 10 : 1));

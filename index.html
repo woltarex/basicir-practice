@@ -79,6 +79,8 @@
   table.ref th, table.ref td { text-align: left; padding: 4px 8px 4px 0; }
   .free .part, .free .task { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin: 0 0 4px; }
   .free .task { border-top: 1px solid var(--line); padding-top: 8px; }
+  .options.morse .opt span { font: 700 1.4rem/1.2 ui-monospace, monospace; white-space: pre; }
+  button.play { font-size: 1.2rem; padding: 24px 16px; margin: 24px 0; }
 </style>
 </head>
 <body>
@@ -114,6 +116,7 @@
       <label><input type="checkbox" name="types" value="hold"> Holding</label>
       <label><input type="checkbox" name="types" value="chain"> Interception → holding</label>
       <label><input type="checkbox" name="types" value="radial"> Radial reading</label>
+      <label><input type="checkbox" name="types" value="morse"> Morse ident</label>
     </fieldset>
     <fieldset><legend>Display</legend>
       <label><input type="radio" name="display" value="numbers"> Numbers</label>
