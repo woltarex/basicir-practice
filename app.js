@@ -6,7 +6,7 @@ import { load, save, record, recordSession, clearMistakes, resetStats, historyAv
 
 const $ = (id) => document.getElementById(id);
 const form = $('setup');
-const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding', radial: 'Radial reading' };
+const LABEL = { correction: 'Correction', '45': '45° intercept', '90/45': '90°/45° intercept', overstation: 'Over station', holding: 'Holding', radial: 'Radial reading', chain: 'Interception → holding' };
 
 function applyTheme() {
   const t = data.settings.theme;
